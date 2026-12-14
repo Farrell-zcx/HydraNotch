@@ -300,41 +300,44 @@ public struct MiniWaveformView: View {
     }
 
     public var body: some View {
+        // Fixed-frame bars scaled via GPU transform so AppKit never triggers full window relayout
         HStack(spacing: 2) {
             ForEach(0..<3, id: \.self) { idx in
                 RoundedRectangle(cornerRadius: 1)
                     .fill(isPlaying ? accentColor : HydraColors.textSecondaryDark.opacity(0.55))
-                    .frame(width: 2.2, height: barHeight(index: idx))
+                    .frame(width: 2.2, height: 12)
+                    .scaleEffect(x: 1.0, y: barScale(index: idx), anchor: .bottom)
             }
         }
-        .frame(height: 12)
+        .frame(width: 11, height: 12)
         .task(id: isPlaying) {
             guard isPlaying && !reduceMotion else { return }
             while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 0.28)) {
-                    tick = (tick + 1) % 6
-                }
-                try? await Task.sleep(nanoseconds: 280_000_000)
+                tick = (tick + 1) % 6
+                try? await Task.sleep(nanoseconds: 450_000_000)
             }
         }
     }
 
-    private func barHeight(index: Int) -> CGFloat {
-        guard isPlaying else { return 4 }
-        if reduceMotion { return [7, 11, 6][index] }
+    private func barScale(index: Int) -> CGFloat {
+        guard isPlaying else { return 0.33 }
+        if reduceMotion { return [0.58, 0.92, 0.50][index] }
         let pattern: [[CGFloat]] = [
-            [5, 11, 7],
-            [10, 6, 12],
-            [7, 12, 5],
-            [11, 8, 9],
-            [6, 10, 11],
-            [9, 5, 7]
+            [0.42, 0.92, 0.58],
+            [0.84, 0.50, 1.00],
+            [0.58, 1.00, 0.42],
+            [0.92, 0.67, 0.75],
+            [0.50, 0.84, 0.92],
+            [0.75, 0.42, 0.58]
         ]
         return pattern[tick % pattern.count][index]
     }
 }
 
 public enum HydraBrandAssets {
+    private static let cachedEmblem: NSImage? = loadTemplatePNG(named: "hydra-emblem")
+    private static let cachedFullLogo: NSImage? = loadTemplatePNG(named: "hydra-logo-full")
+
     private static func loadTemplatePNG(named name: String) -> NSImage? {
         if let url = Bundle.main.url(forResource: name, withExtension: "png"),
            let img = NSImage(contentsOf: url) {
@@ -351,11 +354,11 @@ public enum HydraBrandAssets {
     }
 
     public static func emblemImage() -> NSImage? {
-        loadTemplatePNG(named: "hydra-emblem")
+        cachedEmblem
     }
 
     public static func fullLogoImage() -> NSImage? {
-        loadTemplatePNG(named: "hydra-logo-full")
+        cachedFullLogo
     }
 }
 
@@ -363,8 +366,6 @@ public struct HydraMascotView: View {
     public let mood: HydraMood
     public let size: CGFloat
     public var accentColor: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse: Bool = false
 
     public init(mood: HydraMood, size: CGFloat = 20, accentColor: Color = HydraColors.monoLight) {
         self.mood = mood
@@ -381,7 +382,6 @@ public struct HydraMascotView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .foregroundColor(tintColor)
-                    .scaleEffect((!reduceMotion && pulse && (mood == .playing || mood == .listening)) ? 1.07 : 1.0)
             } else {
                 Image(systemName: "flame.fill")
                     .font(.system(size: size * 0.72, weight: .semibold))
@@ -390,18 +390,6 @@ public struct HydraMascotView: View {
         }
         .frame(width: size, height: size)
         .accessibilityLabel("Logo HydraNotch, status \(moodLabel)")
-        .task(id: mood) {
-            guard !reduceMotion, (mood == .playing || mood == .listening) else {
-                pulse = false
-                return
-            }
-            while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 0.7)) {
-                    pulse.toggle()
-                }
-                try? await Task.sleep(nanoseconds: 700_000_000)
-            }
-        }
     }
 
     private var moodLabel: String {

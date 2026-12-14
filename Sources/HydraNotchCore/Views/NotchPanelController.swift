@@ -9,10 +9,14 @@ public final class HydraNotchPanel: NSPanel {
 }
 
 @MainActor
-public final class NotchPanelController {
+public final class NotchPanelController: NSObject {
     private let panel: HydraNotchPanel
     private let appState: AppState
-    private var hoverTimer: Timer?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var panelKeyObserver: NSObjectProtocol?
+    private var panelWasKey = false
+    private var lastHoverEvalTime: TimeInterval = 0
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
     private var isDragging = false
@@ -27,8 +31,17 @@ public final class NotchPanelController {
             backing: .buffered,
             defer: false
         )
+        super.init()
         configurePanel()
         setupMouseMonitor()
+    }
+
+    deinit {
+        if let obs = panelKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let gm = globalMouseMonitor { NSEvent.removeMonitor(gm) }
+        if let lm = localMouseMonitor { NSEvent.removeMonitor(lm) }
     }
 
     public func show() {
@@ -38,11 +51,11 @@ public final class NotchPanelController {
     }
 
     public func updateGeometry(animated: Bool = true) {
-        // Apply privacy & shadow settings live
         panel.sharingType = appState.settings.hideFromScreenRecording ? .none : .readOnly
         panel.hasShadow = appState.settings.enableWindowShadow
 
         if appState.isHiddenForFullscreen {
+            releaseKeyFocusIfHeld(reorderVisible: false)
             panel.orderOut(nil)
             return
         }
@@ -65,7 +78,12 @@ public final class NotchPanelController {
             targetSize = Self.collapsedIslandSize
         }
 
-        panel.allowKeyFocus = appState.isExpanded
+        // Only tabs with TextFields may accept key focus on direct click; never steal focus on hover
+        let shouldAllowKey = appState.isExpanded && appState.selectedTab.needsKeyboardInput
+        if !shouldAllowKey {
+            releaseKeyFocusIfHeld(reorderVisible: true)
+        }
+        panel.allowKeyFocus = shouldAllowKey
 
         guard let activeScreen = screen else { return }
         let origin = appState.settings.notchPosition.origin(
@@ -85,10 +103,20 @@ public final class NotchPanelController {
         } else {
             panel.setFrame(targetFrame, display: true)
         }
+    }
 
-        if appState.isExpanded {
-            panel.makeKey()
+    private func releaseKeyFocusIfHeld(reorderVisible: Bool) {
+        let heldKey = panel.isKeyWindow || panelWasKey
+        panel.allowKeyFocus = false
+        panel.makeFirstResponder(nil)
+        guard heldKey else { return }
+        panelWasKey = false
+        // Ordering out briefly forces WindowServer to relinquish key-window routing on borderless panels
+        panel.orderOut(nil)
+        if reorderVisible && !appState.isHiddenForFullscreen {
+            panel.orderFrontRegardless()
         }
+        appState.restoreExternalFocus()
     }
 
     public func handleDragDelta(_ translation: CGSize, ended: Bool) {
@@ -115,6 +143,7 @@ public final class NotchPanelController {
 
     private func configurePanel() {
         panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.level = .statusBar + 1
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.backgroundColor = .clear
@@ -123,6 +152,16 @@ public final class NotchPanelController {
         panel.sharingType = appState.settings.hideFromScreenRecording ? .none : .readOnly
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = false
+
+        panelKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.panelWasKey = true
+            }
+        }
 
         let rootView = NotchRootView(
             appState: appState,
@@ -136,13 +175,29 @@ public final class NotchPanelController {
         panel.contentView = hosting
     }
 
+    // Event-driven mouse monitors avoid 12.5 Hz idle wakeups when the pointer is stationary
     private func setupMouseMonitor() {
-        hoverTimer?.invalidate()
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+        if let gm = globalMouseMonitor { NSEvent.removeMonitor(gm) }
+        if let lm = localMouseMonitor { NSEvent.removeMonitor(lm) }
+
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
             Task { @MainActor in
-                self?.evaluateHover()
+                self?.evaluateHoverThrottled()
             }
         }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            Task { @MainActor in
+                self?.evaluateHoverThrottled()
+            }
+            return event
+        }
+    }
+
+    private func evaluateHoverThrottled() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastHoverEvalTime >= 0.04 else { return }
+        lastHoverEvalTime = now
+        evaluateHover()
     }
 
     private func evaluateHover() {

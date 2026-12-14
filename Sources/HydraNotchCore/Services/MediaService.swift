@@ -85,7 +85,12 @@ public enum LyricsQuerySanitizer {
         s = featRegex.stringByReplacingMatches(in: s, range: fullRange3, withTemplate: "")
         let fullRange4 = NSRange(location: 0, length: (s as NSString).length)
         s = multiSpaceRegex.stringByReplacingMatches(in: s, range: fullRange4, withTemplate: " ")
-        return s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+        s = s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+        // Remove leading @ handle (e.g. "@Billie Eilish  - WILDFLOWER (Lyrics)")
+        while s.hasPrefix("@") {
+            s.removeFirst()
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     nonisolated public static func cleanArtist(_ raw: String) -> String {
@@ -226,14 +231,19 @@ public final class MediaService: ObservableObject {
     @Published public var plainLyrics: [String] = []
     @Published public var lyricsStatus: LyricsStatus = .idle
     @Published public var activeLyricIndex: Int?
+    @Published public var lyricsOffsetSeconds: Double = 0.0
     @Published public var activeAudioApps: [ActiveAudioProcess] = []
 
     private var timer: Timer?
+    private var lyricsPrecisionTimer: Timer?
     private var streamProcess: Process?
     private var lastTrackSignature: String = ""
     private var lastArtworkHash: Int = 0
+    private var lastAnchoredPosition: Double = 0
+    private var lastPositionAnchorTime: Date?
     private var activeLyricsRequestID: UUID?
     private var isPolling = false
+    private var tickCount = 0
     private let workQueue = DispatchQueue(label: "com.hydranotch.media", qos: .utility)
 
     nonisolated private static let mediaControlPaths = [
@@ -247,26 +257,86 @@ public final class MediaService: ObservableObject {
         refreshNow()
         startStreamIfAvailable()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
         }
+        t.tolerance = 0.25
+        timer = t
     }
 
     public func stop() {
         timer?.invalidate()
         timer = nil
+        lyricsPrecisionTimer?.invalidate()
+        lyricsPrecisionTimer = nil
+        streamProcess?.terminationHandler = nil
         streamProcess?.terminate()
         streamProcess = nil
     }
 
-    private func tick() {
-        if track.isPlaying && track.durationSeconds > 0 {
-            track.positionSeconds = min(track.durationSeconds, track.positionSeconds + 1.0)
-            activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: track.positionSeconds)
+    public func setHighPrecisionLyricsMode(_ enabled: Bool) {
+        if enabled {
+            if lyricsPrecisionTimer == nil {
+                if lastPositionAnchorTime == nil {
+                    lastAnchoredPosition = track.positionSeconds
+                    lastPositionAnchorTime = Date()
+                }
+                let t = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.stepHighPrecisionPosition()
+                    }
+                }
+                t.tolerance = 0.05
+                lyricsPrecisionTimer = t
+            }
+        } else {
+            lyricsPrecisionTimer?.invalidate()
+            lyricsPrecisionTimer = nil
         }
-        refreshNow()
+    }
+
+    private func stepHighPrecisionPosition() {
+        guard track.isPlaying, let anchor = lastPositionAnchorTime else { return }
+        let rawEstimated = lastAnchoredPosition + max(0, Date().timeIntervalSince(anchor))
+        let estimated = track.durationSeconds > 1 ? min(track.durationSeconds, rawEstimated) : rawEstimated
+        // Avoid publishing @Published track at 4 Hz; only publish track once per second and activeLyricIndex immediately on line change
+        if Int(estimated) != Int(track.positionSeconds) {
+            track.positionSeconds = estimated
+        }
+        let nextIdx = LyricsParser.activeIndex(in: lyrics, at: estimated + lyricsOffsetSeconds)
+        if nextIdx != activeLyricIndex {
+            activeLyricIndex = nextIdx
+        }
+    }
+
+    private func tick() {
+        tickCount += 1
+        if track.isPlaying && lyricsPrecisionTimer == nil {
+            if let anchor = lastPositionAnchorTime {
+                let rawEstimated = lastAnchoredPosition + max(0, Date().timeIntervalSince(anchor))
+                track.positionSeconds = track.durationSeconds > 1 ? min(track.durationSeconds, rawEstimated) : rawEstimated
+            } else {
+                let nextPos = track.positionSeconds + 1.0
+                track.positionSeconds = track.durationSeconds > 1 ? min(track.durationSeconds, nextPos) : nextPos
+            }
+            let nextIdx = LyricsParser.activeIndex(in: lyrics, at: track.positionSeconds + lyricsOffsetSeconds)
+            if nextIdx != activeLyricIndex {
+                activeLyricIndex = nextIdx
+            }
+        }
+
+        // Event stream already pushes instant Now Playing changes; only fallback-poll every 30s (or 5s if stream died)
+        let streamAlive = streamProcess?.isRunning == true
+        if !streamAlive {
+            if tickCount % 5 == 0 {
+                startStreamIfAvailable()
+                refreshNow()
+            }
+        } else if tickCount % 30 == 0 {
+            refreshNow()
+        }
     }
 
     public func refreshNow() {
@@ -324,14 +394,27 @@ public final class MediaService: ObservableObject {
     }
 
     public func seek(to seconds: Double) {
-        let clamped = max(0, min(track.durationSeconds, seconds))
+        let upper = track.durationSeconds > 1 ? track.durationSeconds : max(seconds, 600)
+        let clamped = max(0, min(upper, seconds))
         track.positionSeconds = clamped
-        activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: clamped)
+        lastAnchoredPosition = clamped
+        lastPositionAnchorTime = Date()
+        activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: clamped + lyricsOffsetSeconds)
         workQueue.async {
             if let bin = Self.mediaControlBinary() {
                 Self.runProcess(bin, args: ["seek", String(format: "%.2f", clamped)])
             }
         }
+    }
+
+    public func adjustLyricsOffset(_ delta: Double) {
+        lyricsOffsetSeconds = min(15.0, max(-15.0, lyricsOffsetSeconds + delta))
+        activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: track.positionSeconds + lyricsOffsetSeconds)
+    }
+
+    public func resetLyricsOffset() {
+        lyricsOffsetSeconds = 0.0
+        activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: track.positionSeconds)
     }
 
     public func retryLyrics() {
@@ -362,6 +445,12 @@ public final class MediaService: ObservableObject {
             }
         }
 
+        proc.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.streamProcess = nil
+            }
+        }
+
         do {
             try proc.run()
             streamProcess = proc
@@ -371,10 +460,66 @@ public final class MediaService: ObservableObject {
     }
 
     private func applyTrack(_ info: MediaTrackInfo) {
-        track = info
-        activeLyricIndex = LyricsParser.activeIndex(in: lyrics, at: info.positionSeconds)
+        let signature = "\(info.bundleIdentifier)|\(info.title)|\(info.artist)"
+        let sameTrack = (signature == lastTrackSignature)
+        var effectiveInfo = info
 
-        if let data = info.artworkData, !data.isEmpty {
+        if sameTrack {
+            // Preserve LRCLIB-inferred duration when player omits duration (e.g. Zen Browser)
+            if effectiveInfo.durationSeconds <= 1 && track.durationSeconds > 1 {
+                effectiveInfo.durationSeconds = track.durationSeconds
+            }
+            if info.positionSeconds <= 0.1 {
+                if !track.isPlaying && info.isPlaying {
+                    // Resumed from pause on browser that omits elapsedTime: resume from paused position
+                    effectiveInfo.positionSeconds = track.positionSeconds
+                    lastAnchoredPosition = track.positionSeconds
+                    lastPositionAnchorTime = Date()
+                } else if info.isPlaying && track.isPlaying {
+                    // Keep monotonic wall-clock timer running smoothly
+                    effectiveInfo.positionSeconds = track.positionSeconds
+                    if lastPositionAnchorTime == nil {
+                        lastAnchoredPosition = track.positionSeconds
+                        lastPositionAnchorTime = Date()
+                    }
+                } else if !info.isPlaying {
+                    // Paused: freeze position where it stopped
+                    effectiveInfo.positionSeconds = track.positionSeconds
+                    lastAnchoredPosition = track.positionSeconds
+                    lastPositionAnchorTime = nil
+                }
+            } else {
+                // Player provided explicit elapsedTime (Spotify/Music/Safari/Brave/Chrome)
+                let delta = abs(info.positionSeconds - track.positionSeconds)
+                if info.isPlaying && track.isPlaying && delta < 1.8 && lyricsPrecisionTimer != nil {
+                    effectiveInfo.positionSeconds = track.positionSeconds
+                } else {
+                    lastAnchoredPosition = info.positionSeconds
+                    lastPositionAnchorTime = info.isPlaying ? Date() : nil
+                }
+            }
+        } else {
+            // Brand new track: infer elapsed from MediaRemote timestamp if browser omitted elapsedTime
+            if effectiveInfo.positionSeconds <= 0.1, effectiveInfo.isPlaying, let ts = info.metadataTimestamp {
+                let elapsedFromMeta = Date().timeIntervalSince(ts)
+                if elapsedFromMeta > 0 && elapsedFromMeta < 600 {
+                    effectiveInfo.positionSeconds = elapsedFromMeta
+                }
+            }
+            lastAnchoredPosition = effectiveInfo.positionSeconds
+            lastPositionAnchorTime = effectiveInfo.isPlaying ? Date() : nil
+            lyricsOffsetSeconds = 0.0
+        }
+
+        if effectiveInfo != track {
+            track = effectiveInfo
+        }
+        let nextIdx = LyricsParser.activeIndex(in: lyrics, at: effectiveInfo.positionSeconds + lyricsOffsetSeconds)
+        if nextIdx != activeLyricIndex {
+            activeLyricIndex = nextIdx
+        }
+
+        if let data = effectiveInfo.artworkData, !data.isEmpty {
             let hash = data.hashValue
             if hash != lastArtworkHash, let img = NSImage(data: data) {
                 lastArtworkHash = hash
@@ -382,25 +527,24 @@ public final class MediaService: ObservableObject {
             }
         }
 
-        let signature = "\(info.bundleIdentifier)|\(info.title)|\(info.artist)"
-        if signature != lastTrackSignature {
+        if !sameTrack {
             lastTrackSignature = signature
             lyrics = []
             plainLyrics = []
             activeLyricIndex = nil
-            if info.title.isEmpty {
+            if effectiveInfo.title.isEmpty {
                 activeLyricsRequestID = nil
                 artworkImage = nil
                 lastArtworkHash = 0
                 lyricsStatus = .idle
             } else {
-                fetchLyrics(title: info.title, artist: info.artist, duration: info.durationSeconds)
-                if info.artworkData == nil {
-                    if let urlStr = info.artworkURL, !urlStr.isEmpty {
+                fetchLyrics(title: effectiveInfo.title, artist: effectiveInfo.artist, duration: effectiveInfo.durationSeconds)
+                if effectiveInfo.artworkData == nil {
+                    if let urlStr = effectiveInfo.artworkURL, !urlStr.isEmpty {
                         fetchArtwork(urlString: urlStr)
                     } else {
                         artworkImage = nil
-                        fetchArtworkViaITunes(title: info.title, artist: info.artist)
+                        fetchArtworkViaITunes(title: effectiveInfo.title, artist: effectiveInfo.artist)
                     }
                 }
             }
@@ -452,12 +596,22 @@ public final class MediaService: ObservableObject {
             let result = await Self.resolveLyricsAcrossSources(candidates: candidates, duration: duration)
             guard let self = self, self.activeLyricsRequestID == reqID else { return }
             switch result {
-            case .synced(let lines):
+            case .synced(let lines, let resolvedDuration):
+                if self.track.durationSeconds <= 1, let dur = resolvedDuration, dur > 5 {
+                    self.track.durationSeconds = dur
+                    if self.track.positionSeconds > dur {
+                        self.track.positionSeconds = min(self.track.positionSeconds, dur)
+                        self.lastAnchoredPosition = self.track.positionSeconds
+                    }
+                }
                 self.lyrics = lines
                 self.plainLyrics = []
-                self.activeLyricIndex = LyricsParser.activeIndex(in: lines, at: self.track.positionSeconds)
+                self.activeLyricIndex = LyricsParser.activeIndex(in: lines, at: self.track.positionSeconds + self.lyricsOffsetSeconds)
                 self.lyricsStatus = .loaded
-            case .plain(let lines):
+            case .plain(let lines, let resolvedDuration):
+                if self.track.durationSeconds <= 1, let dur = resolvedDuration, dur > 5 {
+                    self.track.durationSeconds = dur
+                }
                 self.lyrics = []
                 self.plainLyrics = lines
                 self.activeLyricIndex = nil
@@ -475,8 +629,8 @@ public final class MediaService: ObservableObject {
     }
 
     private enum ResolvedLyricsPayload: Sendable {
-        case synced([LyricLine])
-        case plain([String])
+        case synced([LyricLine], Double?)
+        case plain([String], Double?)
         case empty(String)
         case error(String)
     }
@@ -490,7 +644,7 @@ public final class MediaService: ObservableObject {
         }
 
         var networkFailed = false
-        var bestPlainFallback: [String]?
+        var bestPlainFallback: (lines: [String], duration: Double?)?
 
         // Stage 1: Exact LRCLIB /api/get for every (artist, track) candidate (no strict album/duration mismatch)
         for cand in candidates where !cand.artist.isEmpty && !cand.track.isEmpty {
@@ -504,11 +658,12 @@ public final class MediaService: ObservableObject {
                 if failed { networkFailed = true; continue }
                 if status == 200, let data = data,
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let lrclibDur = obj["duration"] as? Double
                     if let synced = extractSynced(from: obj) {
-                        return .synced(synced)
+                        return .synced(synced, lrclibDur)
                     }
                     if bestPlainFallback == nil, let plain = extractPlain(from: obj) {
-                        bestPlainFallback = plain
+                        bestPlainFallback = (plain, lrclibDur)
                     }
                 }
             }
@@ -537,17 +692,18 @@ public final class MediaService: ObservableObject {
                    preferredArtist: item.artist,
                    duration: duration
                ) {
+                let lrclibDur = best["duration"] as? Double
                 if let synced = extractSynced(from: best) {
-                    return .synced(synced)
+                    return .synced(synced, lrclibDur)
                 }
                 if bestPlainFallback == nil, let plain = extractPlain(from: best) {
-                    bestPlainFallback = plain
+                    bestPlainFallback = (plain, lrclibDur)
                 }
             }
         }
 
         if let plain = bestPlainFallback {
-            return .plain(plain)
+            return .plain(plain.lines, plain.duration)
         }
 
         // Stage 3: Backup plain lyrics via lyrics.ovh
@@ -564,7 +720,7 @@ public final class MediaService: ObservableObject {
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                     if !lines.isEmpty {
-                        return .plain(lines)
+                        return .plain(lines, nil)
                     }
                 }
             }
@@ -680,6 +836,15 @@ public final class MediaService: ObservableObject {
         let playing = (payload["playing"] as? Bool) ?? ((payload["playbackRate"] as? Double ?? 0) > 0)
         let duration = (payload["duration"] as? Double) ?? 0
         let elapsed = (payload["elapsedTimeNow"] as? Double) ?? (payload["elapsedTime"] as? Double) ?? 0
+        let tsDate: Date? = {
+            guard let tsStr = payload["timestamp"] as? String, !tsStr.isEmpty else { return nil }
+            let isoFrac = ISO8601DateFormatter()
+            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = isoFrac.date(from: tsStr) { return d }
+            let isoBasic = ISO8601DateFormatter()
+            isoBasic.formatOptions = [.withInternetDateTime]
+            return isoBasic.date(from: tsStr)
+        }()
         var artData: Data?
         if let b64 = payload["artworkData"] as? String, !b64.isEmpty {
             artData = Data(base64Encoded: b64)
@@ -702,7 +867,8 @@ public final class MediaService: ObservableObject {
             durationSeconds: duration,
             artworkURL: nil,
             artworkData: artData,
-            canSeek: canSeek && duration > 1
+            canSeek: canSeek && duration > 1,
+            metadataTimestamp: tsDate
         )
     }
 

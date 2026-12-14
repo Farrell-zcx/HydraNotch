@@ -24,11 +24,13 @@ public final class ClipboardShelfService: ObservableObject {
 
     public func start() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pollPasteboard()
             }
         }
+        t.tolerance = 0.5
+        timer = t
     }
 
     public func stop() {

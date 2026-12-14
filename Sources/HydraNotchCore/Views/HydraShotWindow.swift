@@ -46,12 +46,17 @@ public struct ShotAnnotation: Identifiable {
 }
 
 @MainActor
-public final class HydraShotWindowController {
+public final class HydraShotWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    private weak var appState: AppState?
 
-    public init() {}
+    public init(appState: AppState? = nil) {
+        self.appState = appState
+        super.init()
+    }
 
     public func open(image: NSImage, accent: AccentThemePreset = .monochrome) {
+        appState?.captureExternalAppSnapshot()
         let contentView = HydraShotEditorView(image: image, accent: accent, onClose: { [weak self] in
             self?.window?.close()
             self?.window = nil
@@ -65,10 +70,15 @@ public final class HydraShotWindowController {
         win.title = "HydraShot Editor"
         win.center()
         win.isReleasedWhenClosed = false
+        win.delegate = self
         win.contentView = NSHostingView(rootView: contentView)
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        appState?.restoreExternalFocus()
     }
 }
 

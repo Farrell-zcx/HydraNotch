@@ -119,6 +119,7 @@ public final class RemindersHealthService: ObservableObject {
     private var dayKey: String = ""
     private var screenMap: [String: ScreenTimeEntry] = [:]
     private var notifiedPrayerKeys: Set<String> = []
+    private var lastMinuteKey: String = ""
     private var tickCounter = 0
     private var timer: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -196,11 +197,13 @@ public final class RemindersHealthService: ObservableObject {
     public func start() {
         recalculatePrayers()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepFiveSeconds()
             }
         }
+        t.tolerance = 1.0
+        timer = t
         if wakeObserver == nil {
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didWakeNotification,
@@ -270,16 +273,19 @@ public final class RemindersHealthService: ObservableObject {
             }
         }
 
-        recalculatePrayers(now: now)
-        if prayerEnabled {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "HH:mm"
-            let hhmm = fmt.string(from: now)
-            for p in prayerSchedule where p.name != "Terbit" && p.formattedTime == hhmm {
-                let key = "\(dayKey)-\(p.name)"
-                if !notifiedPrayerKeys.contains(key) {
-                    notifiedPrayerKeys.insert(key)
-                    fireAlert(title: "Waktu Sholat \(p.name)", body: "Sudah masuk waktu \(p.name) untuk \(city.name) (\(p.formattedTime)).")
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        let hhmm = fmt.string(from: now)
+        if hhmm != lastMinuteKey {
+            lastMinuteKey = hhmm
+            recalculatePrayers(now: now)
+            if prayerEnabled {
+                for p in prayerSchedule where p.name != "Terbit" && p.formattedTime == hhmm {
+                    let key = "\(dayKey)-\(p.name)"
+                    if !notifiedPrayerKeys.contains(key) {
+                        notifiedPrayerKeys.insert(key)
+                        fireAlert(title: "Waktu Sholat \(p.name)", body: "Sudah masuk waktu \(p.name) untuk \(city.name) (\(p.formattedTime)).")
+                    }
                 }
             }
         }

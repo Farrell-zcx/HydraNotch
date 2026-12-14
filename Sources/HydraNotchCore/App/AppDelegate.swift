@@ -7,6 +7,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
     private var appState: AppState!
     private var statusItem: NSStatusItem?
     private var notchController: NotchPanelController!
+    private var floatingLyricsController: FloatingLyricsController!
     private var controlCenterController: ControlCenterWindowController!
     private var hydraShotController: HydraShotWindowController!
 
@@ -25,8 +26,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
         appState = AppState()
         notchController = NotchPanelController(appState: appState)
+        floatingLyricsController = FloatingLyricsController(appState: appState)
         controlCenterController = ControlCenterWindowController(appState: appState)
-        hydraShotController = HydraShotWindowController()
+        hydraShotController = HydraShotWindowController(appState: appState)
 
         appState.onShowControlCenter = { [weak self] in
             self?.controlCenterController.show()
@@ -37,6 +39,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         }
         appState.onPositionOrSizeChanged = { [weak self] in
             self?.notchController.updateGeometry(animated: true)
+            self?.floatingLyricsController.syncVisibilityAndPosition()
+        }
+        appState.onFloatingLyricsStateChanged = { [weak self] in
+            self?.floatingLyricsController.syncVisibilityAndPosition()
         }
         appState.onMenuBarVisibilityChanged = { [weak self] visible in
             self?.statusItem?.isVisible = visible

@@ -153,6 +153,14 @@ public enum NotchTab: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    // Only tabs with text input fields may acquire key-window focus when clicked
+    public var needsKeyboardInput: Bool {
+        switch self {
+        case .todo, .board, .dictation: return true
+        case .media, .audio, .focus, .mirror, .health: return false
+        }
+    }
+
     // Gliese-parity compact width (640pt) with single-row header so vertical height stays sleek
     public var compactExpandedSize: CGSize {
         switch self {
@@ -367,6 +375,7 @@ public struct MediaTrackInfo: Equatable, Sendable {
     public var artworkURL: String?
     public var artworkData: Data?
     public var canSeek: Bool
+    public var metadataTimestamp: Date?
 
     public static let empty = MediaTrackInfo(
         sourceName: "",
@@ -379,8 +388,37 @@ public struct MediaTrackInfo: Equatable, Sendable {
         durationSeconds: 0,
         artworkURL: nil,
         artworkData: nil,
-        canSeek: false
+        canSeek: false,
+        metadataTimestamp: nil
     )
+
+    public init(
+        sourceName: String,
+        bundleIdentifier: String,
+        title: String,
+        artist: String,
+        album: String,
+        isPlaying: Bool,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        artworkURL: String?,
+        artworkData: Data?,
+        canSeek: Bool,
+        metadataTimestamp: Date? = nil
+    ) {
+        self.sourceName = sourceName
+        self.bundleIdentifier = bundleIdentifier
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.isPlaying = isPlaying
+        self.positionSeconds = positionSeconds
+        self.durationSeconds = durationSeconds
+        self.artworkURL = artworkURL
+        self.artworkData = artworkData
+        self.canSeek = canSeek
+        self.metadataTimestamp = metadataTimestamp
+    }
 }
 
 public enum PrayerLocationMode: String, CaseIterable, Codable, Identifiable {
@@ -639,7 +677,7 @@ public struct AppSettings: Codable, Equatable {
     public var mirrorShape: MirrorShapeStyle = .rounded
     public var showMascotWhenIdle: Bool = true
 
-    public var showLyricsInMedia: Bool = true
+    public var showLyricsInMedia: Bool = false
     public var coloredWaveform: Bool = true
 
     public var showBatteryInNotch: Bool = true

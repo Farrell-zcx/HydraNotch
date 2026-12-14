@@ -262,7 +262,13 @@ public struct NotchRootView: View {
             Group {
                 switch appState.selectedTab {
                 case .media:
-                    MediaTabView(media: appState.mediaService, settings: appState.settings, tokens: tokens)
+                    MediaTabView(
+                        media: appState.mediaService,
+                        settings: appState.settings,
+                        isFloatingLyricsEnabled: appState.isFloatingLyricsEnabled,
+                        onToggleFloatingLyrics: { appState.toggleFloatingLyrics() },
+                        tokens: tokens
+                    )
                 case .audio:
                     AudioTabView(mixer: appState.audioMixerService, tokens: tokens)
                 case .focus:

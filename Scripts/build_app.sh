@@ -115,3 +115,12 @@ codesign --force --deep --sign - "$APP_DIR"
 echo "Built: $APP_DIR"
 PLIST_CHECK=$(plutil -lint "$CONTENTS/Info.plist")
 echo "$PLIST_CHECK"
+
+if [[ "${1:-}" == "--install" ]]; then
+    INSTALL_PATH="/Applications/HydraNotch.app"
+    rm -rf "$INSTALL_PATH"
+    ditto "$APP_DIR" "$INSTALL_PATH"
+    touch "$INSTALL_PATH"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_PATH" >/dev/null 2>&1 || true
+    echo "Installed: $INSTALL_PATH"
+fi

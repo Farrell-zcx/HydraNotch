@@ -121,8 +121,17 @@ check(parsedMedia?.isPlaying == true, "Parsed playing state")
 
 let ytCands = LyricsQuerySanitizer.buildCandidates(rawTitle: "Cup of Joe - Multo (Lyrics)", rawArtist: "Sound Chill")
 check(ytCands.first == LyricsQueryCandidate(artist: "Cup of Joe", track: "Multo"), "YouTube Artist - Title (Lyrics) extracted cleanly: got \(ytCands)")
+let billieCands = LyricsQuerySanitizer.buildCandidates(rawTitle: "@Billie Eilish  - WILDFLOWER (Lyrics)", rawArtist: "Dan Music")
+check(billieCands.first == LyricsQueryCandidate(artist: "Billie Eilish", track: "WILDFLOWER"), "Strips @ prefix and double spaces cleanly: got \(billieCands)")
 let mvCands = LyricsQuerySanitizer.buildCandidates(rawTitle: "NIKI - lowkey (Official Music Video) [4K] | 88rising", rawArtist: "88rising")
 check(mvCands.first == LyricsQueryCandidate(artist: "NIKI", track: "lowkey"), "YouTube MV pipe/bracket cleanup: got \(mvCands)")
+
+// Verify Zen-style JSON payload without elapsedTime/duration preserves metadataTimestamp for elapsed calculation
+let zenNoElapsedJSON = """
+{"artist":"Cup of Joe","title":"Multo - Cup of Joe (Official Lyric Video)","bundleIdentifier":"app.zen-browser.zen","playing":true,"playbackRate":1,"timestamp":"2026-12-14T22:07:51Z"}
+""".data(using: .utf8)!
+let parsedZenNoElapsed = MediaService.parseMediaControlJSON(zenNoElapsedJSON, isStreamWrapper: false)
+check(parsedZenNoElapsed?.metadataTimestamp != nil && parsedZenNoElapsed?.durationSeconds == 0, "Zen payload without elapsed/duration parses metadataTimestamp cleanly")
 let mockSearchItems: [[String: Any]] = [
     ["trackName": "Multo", "artistName": "Cup of Joe", "duration": 240.0, "plainLyrics": "plain only"],
     ["trackName": "Multo", "artistName": "Cup of Joe", "duration": 238.0, "syncedLyrics": "[00:10.00] Synced line", "plainLyrics": "Synced line"]
@@ -137,11 +146,41 @@ let halfGain = ProcessAudioTapEngine.perceptualGain(volume: 0.5, muted: false)
 check(halfGain > 0.30 && halfGain < 0.42, "Perceptual 50% taper: got \(halfGain)")
 check(HydraBrandAssets.emblemImage() != nil && HydraBrandAssets.fullLogoImage() != nil, "Transparent Hydra brand assets load cleanly")
 
+// 6c. Keyboard Focus Gating & Below-Notch 2-Line Floating Lyrics Layout
+check(NotchTab.todo.needsKeyboardInput && NotchTab.board.needsKeyboardInput && NotchTab.dictation.needsKeyboardInput, "Input tabs allow key focus on demand")
+check(!NotchTab.media.needsKeyboardInput && !NotchTab.audio.needsKeyboardInput && !NotchTab.focus.needsKeyboardInput && !NotchTab.mirror.needsKeyboardInput && !NotchTab.health.needsKeyboardInput, "Non-input tabs never steal keyboard focus")
+
+let collapsedLyricsRect = FloatingLyricsLayout.frame(
+    screenFrame: screen,
+    metrics: metricsHalfCm,
+    isMainExpanded: false,
+    isMainTopDocked: true,
+    mainExpandedSize: NotchTab.media.compactExpandedSize
+)
+let collapsedNotchBottom = screen.maxY - metricsHalfCm.physicalNotchHeight
+check(collapsedLyricsRect.maxY <= collapsedNotchBottom - 6, "Floating lyrics sits strictly below physical notch (maxY=\(collapsedLyricsRect.maxY), notchBottom=\(collapsedNotchBottom))")
+check(collapsedLyricsRect.height == 54 && collapsedLyricsRect.width == 400, "Floating lyrics compact 2-line box size")
+
+let expandedLyricsRect = FloatingLyricsLayout.frame(
+    screenFrame: screen,
+    metrics: metricsHalfCm,
+    isMainExpanded: true,
+    isMainTopDocked: true,
+    mainExpandedSize: NotchTab.media.compactExpandedSize
+)
+let expandedDrawerBottom = screen.maxY - NotchTab.media.compactExpandedSize.height
+check(expandedLyricsRect.maxY <= expandedDrawerBottom - 6, "Expanded floating lyrics shifts cleanly below open drawer")
+
 // 7. Todo Persistence + FocusTimer
 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hn-test-\(UUID().uuidString)")
 defer { try? FileManager.default.removeItem(at: dir) }
 MainActor.assumeIsolated {
     let persistence = PersistenceService(baseDirectory: dir)
+    let state = AppState(persistence: persistence)
+    check(state.isFloatingLyricsEnabled == false, "Floating lyrics starts hidden until icon toggled")
+    state.toggleFloatingLyrics()
+    check(state.isFloatingLyricsEnabled == true, "Floating lyrics toggles on")
+
     let todo = TodoService(persistence: persistence)
     todo.add(title: "Kirim laporan", dueHourMinute: "9:5")
     check(todo.items.count == 1, "Todo added")
@@ -157,4 +196,4 @@ MainActor.assumeIsolated {
     check(focus.completedSessions == 1 && focus.phase == .shortBreak, "FocusTimer phase transition")
 }
 
-print("ALL_9_SUITES_PASSED (0 failures)")
+print("ALL_10_SUITES_PASSED (0 failures)")

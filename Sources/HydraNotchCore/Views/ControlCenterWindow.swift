@@ -45,15 +45,17 @@ public enum ControlSection: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-public final class ControlCenterWindowController {
+public final class ControlCenterWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let appState: AppState
 
     public init(appState: AppState) {
         self.appState = appState
+        super.init()
     }
 
     public func show() {
+        appState.captureExternalAppSnapshot()
         if let existing = window {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -69,10 +71,15 @@ public final class ControlCenterWindowController {
         win.minSize = NSSize(width: 680, height: 460)
         win.center()
         win.isReleasedWhenClosed = false
+        win.delegate = self
         win.contentView = NSHostingView(rootView: ControlCenterView(appState: appState))
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.window = win
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        appState.restoreExternalFocus()
     }
 }
 
@@ -416,8 +423,11 @@ public struct ControlCenterView: View {
         sectionHeader("Media", subtitle: "Pengaturan pemutar musik universal (Zen, Brave, Safari, Spotify, Apple Music).", tokens: tokens)
 
         settingsCard(title: "Tampilan Pemutar & Lirik", tokens: tokens) {
-            Toggle("Tampilkan panel lirik sinkron di samping pemutar", isOn: $appState.settings.showLyricsInMedia)
+            Toggle("Tampilkan lirik berjalan (di kanan Musik & bawah poni saat tertutup)", isOn: $appState.isFloatingLyricsEnabled)
             Toggle("Warnai waveform sesuai warna aksen UI", isOn: $appState.settings.coloredWaveform)
+            Text("Kamu juga bisa menyalakan atau mematikan lirik cepat lewat tombol ikon lirik langsung di tab Musik.")
+                .font(.system(size: 10.5))
+                .foregroundColor(tokens.textSecondary)
         }
 
         settingsCard(title: "Status Media Saat Ini", tokens: tokens) {

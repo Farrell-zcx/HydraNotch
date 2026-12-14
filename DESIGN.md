@@ -10,6 +10,8 @@ Reading this as: native macOS notch utility overlay and companion workspace for 
   1. **Hide from Screen Recording:** Sets `NSPanel.sharingType = .none` live.
   2. **Live Wing Width (`0.3 to 1.2 cm`) & Hover Delay (`0.05 to 0.60 s`) Sliders:** Adjusts collapsed bezel wings (default `0.5 cm` = `229 x 32pt`) and hover responsiveness live.
   3. **Live Battery Pill (`IOKit.ps`):** Real-time battery percentage, charging bolt, and low-power indicators in the open notch header and optional closed right wing.
+- **2-Line Below-Notch Floating Running Lyrics:** Music tab defaults to a full-bezel player without right-hand lyrics; pressing the Lyrics icon (`captions.bubble`) reveals synced lyrics inside the right side of the expanded bezel (`-1s`/`+1s` nudge included), and moving the cursor away from the notch smoothly hands off to a click-through 2-line upward-scrolling ticker (`400 x 54pt`) positioned `6pt` below the physical `32pt` camera cutout (inferring browser elapsed time & LRCLIB duration when `elapsedTime` is omitted by Gecko/Zen).
+- **Non-Stealing Key Focus & Cooperative Restoration:** `HydraNotchPanel` uses `becomesKeyOnlyIfNeeded = true`, restricts `canBecomeKey` strictly to text-input tabs (`Todo`, `Board`, `Ketik`), and restores activation cleanly to the last external app via `NSApp.yieldActivation(to:)` when collapsed or closed.
 
 ## Palette and Contrast (WCAG AA Verified Over Worst-Case Bright Glass `#404347` & Light Frost `#E8ECF2`)
 - **Gliese Mono:** `#0D1014` on `#F8FAFC` (18.22:1), `#F8FAFC` on `#404347` (9.50:1), `#FFFFFF` on `#111827` (17.74:1).

@@ -3,11 +3,21 @@ import SwiftUI
 public struct MediaTabView: View {
     @ObservedObject public var media: MediaService
     public let settings: AppSettings
+    public let isFloatingLyricsEnabled: Bool
+    public let onToggleFloatingLyrics: () -> Void
     public let tokens: HydraThemeTokens
 
-    public init(media: MediaService, settings: AppSettings, tokens: HydraThemeTokens) {
+    public init(
+        media: MediaService,
+        settings: AppSettings,
+        isFloatingLyricsEnabled: Bool = false,
+        onToggleFloatingLyrics: @escaping () -> Void = {},
+        tokens: HydraThemeTokens
+    ) {
         self.media = media
         self.settings = settings
+        self.isFloatingLyricsEnabled = isFloatingLyricsEnabled
+        self.onToggleFloatingLyrics = onToggleFloatingLyrics
         self.tokens = tokens
     }
 
@@ -48,12 +58,12 @@ public struct MediaTabView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            HStack(alignment: .center, spacing: 12) {
-                // Left: Sleek Gliese-compact artwork + track info + custom pill scrubber + controls
+            HStack(alignment: .center, spacing: 14) {
+                // Full-bezel player by default; compresses gracefully when lyrics icon is toggled ON
                 HStack(spacing: 12) {
                     artworkView
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
                             Text(media.track.sourceName.isEmpty ? "Now Playing" : media.track.sourceName)
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -68,7 +78,7 @@ public struct MediaTabView: View {
                         }
 
                         Text(media.track.title)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(tokens.textPrimary)
                             .lineLimit(1)
 
@@ -120,7 +130,7 @@ public struct MediaTabView: View {
                             } label: {
                                 Image(systemName: media.track.isPlaying ? "pause.fill" : "play.fill")
                                     .font(.system(size: 12))
-                                    .frame(width: 38, height: 24)
+                                    .frame(width: 40, height: 24)
                                     .background(tokens.accentFill)
                                     .foregroundColor(tokens.accentForeground)
                                     .cornerRadius(6)
@@ -140,15 +150,79 @@ public struct MediaTabView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Berikutnya")
+
+                            Button {
+                                onToggleFloatingLyrics()
+                            } label: {
+                                Image(systemName: isFloatingLyricsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                                    .font(.system(size: 11))
+                                    .frame(width: 28, height: 24)
+                                    .background(isFloatingLyricsEnabled ? tokens.accentFill : tokens.surface)
+                                    .foregroundColor(isFloatingLyricsEnabled ? tokens.accentForeground : tokens.textSecondary)
+                                    .cornerRadius(6)
+                            }
+                            .buttonStyle(.plain)
+                            .help(isFloatingLyricsEnabled ? "Tutup lirik (di kanan & bawah poni)" : "Tampilkan lirik (di kanan & berjalan di bawah poni)")
+                            .accessibilityLabel(isFloatingLyricsEnabled ? "Tutup lirik" : "Tampilkan lirik")
                         }
                     }
                 }
-                .frame(maxWidth: settings.showLyricsInMedia ? 330 : .infinity, alignment: .leading)
+                .frame(maxWidth: isFloatingLyricsEnabled ? 335 : .infinity, alignment: .leading)
 
-                if settings.showLyricsInMedia {
+                if isFloatingLyricsEnabled {
                     Divider().background(tokens.border)
-                    lyricsPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text("Lirik")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(tokens.textSecondary)
+                            Spacer()
+                            if !media.lyrics.isEmpty {
+                                Button {
+                                    media.adjustLyricsOffset(-1.0)
+                                } label: {
+                                    Text("-1s")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 2)
+                                        .background(tokens.surface)
+                                        .foregroundColor(tokens.textSecondary)
+                                        .cornerRadius(4)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Mundurkan timing lirik 1 detik")
+
+                                if abs(media.lyricsOffsetSeconds) > 0.1 {
+                                    Button {
+                                        media.resetLyricsOffset()
+                                    } label: {
+                                        Text(String(format: "%+.0fs", media.lyricsOffsetSeconds))
+                                            .font(.system(size: 9, design: .monospaced))
+                                            .foregroundColor(tokens.accentText)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Reset offset timing")
+                                }
+
+                                Button {
+                                    media.adjustLyricsOffset(1.0)
+                                } label: {
+                                    Text("+1s")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 2)
+                                        .background(tokens.surface)
+                                        .foregroundColor(tokens.textSecondary)
+                                        .cornerRadius(4)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Majukan timing lirik 1 detik")
+                            }
+                        }
+                        lyricsPane
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -156,17 +230,18 @@ public struct MediaTabView: View {
 
     @ViewBuilder
     private var artworkView: some View {
+        let dim: CGFloat = isFloatingLyricsEnabled ? 80 : 92
         if let img = media.artworkImage {
             Image(nsImage: img)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
-                .frame(width: 82, height: 82)
+                .frame(width: dim, height: dim)
                 .cornerRadius(11)
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 11)
                     .fill(tokens.surface)
-                    .frame(width: 82, height: 82)
+                    .frame(width: dim, height: dim)
                 Image(systemName: "music.note")
                     .font(.system(size: 26))
                     .foregroundColor(tokens.textSecondary)

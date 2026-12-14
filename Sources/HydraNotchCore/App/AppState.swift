@@ -13,10 +13,18 @@ public final class AppState: ObservableObject {
     }
     @Published public var isExpanded: Bool = false
     @Published public var isPinnedOpen: Bool = false
+    @Published public var isFloatingLyricsEnabled: Bool = false {
+        didSet {
+            updateLyricsPrecisionMode()
+            onFloatingLyricsStateChanged?()
+        }
+    }
     @Published public var selectedTab: NotchTab = .media
     @Published public var isHiddenForFullscreen: Bool = false
     @Published public var alertPillMessage: String?
     @Published public var hardwareMetrics: HardwareNotchMetrics
+
+    public private(set) var lastExternalApp: NSRunningApplication?
 
     public let persistence: PersistenceService
     public let mediaService: MediaService
@@ -33,11 +41,13 @@ public final class AppState: ObservableObject {
     public var onShowControlCenter: (() -> Void)?
     public var onShowHydraShotEditor: ((NSImage) -> Void)?
     public var onPositionOrSizeChanged: (() -> Void)?
+    public var onFloatingLyricsStateChanged: (() -> Void)?
     public var onMenuBarVisibilityChanged: ((Bool) -> Void)?
 
     private let settingsFilename = "settings.json"
     private var cancellables: Set<AnyCancellable> = []
     private var fullscreenTimer: Timer?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var alertDismissTask: Task<Void, Never>?
 
     public init(persistence: PersistenceService = PersistenceService()) {
@@ -65,8 +75,23 @@ public final class AppState: ObservableObject {
         self.hydraShotService = HydraShotService()
         self.batteryService = BatteryService()
 
+        captureExternalAppSnapshot()
         wireCallbacks()
         applySettingsChange()
+    }
+
+    public func captureExternalAppSnapshot() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.bundleIdentifier != Bundle.main.bundleIdentifier else {
+            return
+        }
+        lastExternalApp = front
+    }
+
+    public func restoreExternalFocus() {
+        guard let target = lastExternalApp, !target.isTerminated else { return }
+        NSApp.yieldActivation(to: target)
+        target.activate(options: [])
     }
 
     public func refreshHardwareMetrics() {
@@ -85,14 +110,38 @@ public final class AppState: ObservableObject {
         batteryService.start()
 
         fullscreenTimer?.invalidate()
-        fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let fsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self else { return }
-                self.checkFullscreen()
+                if self.settings.fullscreenBehavior != .neverHide {
+                    self.checkFullscreen()
+                }
                 if self.isExpanded && self.selectedTab == .audio {
                     self.audioMixerService.refresh()
                 }
             }
+        }
+        fsTimer.tolerance = 0.8
+        fullscreenTimer = fsTimer
+
+        if workspaceObservers.isEmpty {
+            let nc = NSWorkspace.shared.notificationCenter
+            let appObs = nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                       app.bundleIdentifier != Bundle.main.bundleIdentifier {
+                        self.lastExternalApp = app
+                    } else {
+                        self.captureExternalAppSnapshot()
+                    }
+                    self.checkFullscreen()
+                }
+            }
+            let spaceObs = nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.checkFullscreen() }
+            }
+            workspaceObservers = [appObs, spaceObs]
         }
     }
 
@@ -105,6 +154,10 @@ public final class AppState: ObservableObject {
         batteryService.stop()
         audioMixerService.stop()
         fullscreenTimer?.invalidate()
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
         HotkeyService.shared.unregisterAll()
     }
 
@@ -135,6 +188,10 @@ public final class AppState: ObservableObject {
         healthService.dismissBanner()
     }
 
+    public func toggleFloatingLyrics() {
+        isFloatingLyricsEnabled.toggle()
+    }
+
     public func selectTab(_ tab: NotchTab) {
         selectedTab = tab
         if settings.rememberLastTab && settings.lastOpenedTab != tab {
@@ -151,6 +208,7 @@ public final class AppState: ObservableObject {
 
     public func setExpanded(_ expanded: Bool, pin: Bool = false) {
         if expanded {
+            captureExternalAppSnapshot()
             if !settings.rememberLastTab {
                 selectedTab = .media
             }
@@ -166,6 +224,7 @@ public final class AppState: ObservableObject {
             cameraMirrorService.stopCamera()
         }
         onPositionOrSizeChanged?()
+        onFloatingLyricsStateChanged?()
     }
 
     public func resetSettingsToDefaults() {
@@ -179,6 +238,12 @@ public final class AppState: ObservableObject {
         task.arguments = ["-n", bundleURL.path]
         try? task.run()
         NSApp.terminate(nil)
+    }
+
+    private func updateLyricsPrecisionMode() {
+        let hasLyricsContent = !mediaService.lyrics.isEmpty || !mediaService.plainLyrics.isEmpty
+        let active = isFloatingLyricsEnabled && mediaService.track.isPlaying && hasLyricsContent
+        mediaService.setHighPrecisionLyricsMode(active)
     }
 
     private func wireCallbacks() {
@@ -196,7 +261,14 @@ public final class AppState: ObservableObject {
             self?.onShowHydraShotEditor?(img)
         }
 
-        mediaService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        mediaService.objectWillChange.sink { [weak self] _ in
+            guard let self = self else { return }
+            self.objectWillChange.send()
+            DispatchQueue.main.async { [weak self] in
+                self?.updateLyricsPrecisionMode()
+                self?.onFloatingLyricsStateChanged?()
+            }
+        }.store(in: &cancellables)
         focusService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         healthService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         hydraTypeService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
@@ -239,6 +311,7 @@ public final class AppState: ObservableObject {
         )
         onMenuBarVisibilityChanged?(settings.showMenuBarIcon)
         onPositionOrSizeChanged?()
+        onFloatingLyricsStateChanged?()
     }
 
     private func checkFullscreen() {
@@ -247,6 +320,7 @@ public final class AppState: ObservableObject {
             if isHiddenForFullscreen {
                 isHiddenForFullscreen = false
                 onPositionOrSizeChanged?()
+                onFloatingLyricsStateChanged?()
             }
             return
         case .hideAll:
@@ -273,6 +347,7 @@ public final class AppState: ObservableObject {
                 setExpanded(false)
             } else {
                 onPositionOrSizeChanged?()
+                onFloatingLyricsStateChanged?()
             }
         }
     }
