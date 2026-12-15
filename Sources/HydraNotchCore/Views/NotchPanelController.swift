@@ -20,6 +20,7 @@ public final class NotchPanelController: NSObject {
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
     private var isDragging = false
+    private var isSystemDragHovering = false
 
     public static let collapsedIslandSize = CGSize(width: 245, height: 34)
 
@@ -170,9 +171,44 @@ public final class NotchPanelController: NSObject {
             }
         )
         let hosting = NSHostingView(rootView: rootView)
-        hosting.frame = panel.contentView?.bounds ?? .zero
-        hosting.autoresizingMask = [.width, .height]
-        panel.contentView = hosting
+        let dropContainer = NotchDropContainerNSView(
+            panel: panel,
+            hostingView: hosting,
+            isInternalDragActive: { [weak self] in
+                self?.appState.clipboardShelfService.isDraggingOut ?? false
+            },
+            onDragEnteredOrUpdated: { [weak self] in
+                self?.handleSystemDragActive(true)
+            },
+            onDragExited: { [weak self] in
+                self?.handleSystemDragActive(false)
+            },
+            onFilesDropped: { [weak self] urls in
+                guard let self = self else { return }
+                self.appState.clipboardShelfService.addShelfURLs(urls)
+                self.handleSystemDragActive(false)
+            }
+        )
+        dropContainer.frame = panel.contentView?.bounds ?? .zero
+        dropContainer.autoresizingMask = [.width, .height]
+        panel.contentView = dropContainer
+    }
+
+    private func handleSystemDragActive(_ active: Bool) {
+        if active {
+            isSystemDragHovering = true
+            hoverCollapseTask?.cancel()
+            hoverCollapseTask = nil
+            appState.openBoardForDrop()
+        } else {
+            let insidePanel = panel.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
+            if !insidePanel {
+                isSystemDragHovering = false
+                evaluateHover()
+            } else {
+                isSystemDragHovering = false
+            }
+        }
     }
 
     // Event-driven mouse monitors avoid 12.5 Hz idle wakeups when the pointer is stationary
@@ -202,6 +238,9 @@ public final class NotchPanelController: NSObject {
 
     private func evaluateHover() {
         guard !isDragging,
+              !isSystemDragHovering,
+              !appState.clipboardShelfService.isDropTargetActive,
+              !appState.clipboardShelfService.isDraggingOut,
               !appState.isHiddenForFullscreen,
               appState.settings.hoverToExpand,
               !appState.isPinnedOpen else {
@@ -244,6 +283,91 @@ public final class NotchPanelController: NSObject {
         } else {
             hoverExpandTask?.cancel()
             hoverExpandTask = nil
+        }
+    }
+}
+
+private final class NotchDropContainerNSView: NSView {
+    private weak var ownerPanel: NSPanel?
+    private let hostingView: NSView
+    private let isInternalDragActive: () -> Bool
+    private let onDragEnteredOrUpdated: () -> Void
+    private let onDragExited: () -> Void
+    private let onFilesDropped: ([URL]) -> Void
+
+    init(
+        panel: NSPanel,
+        hostingView: NSView,
+        isInternalDragActive: @escaping () -> Bool,
+        onDragEnteredOrUpdated: @escaping () -> Void,
+        onDragExited: @escaping () -> Void,
+        onFilesDropped: @escaping ([URL]) -> Void
+    ) {
+        self.ownerPanel = panel
+        self.hostingView = hostingView
+        self.isInternalDragActive = isInternalDragActive
+        self.onDragEnteredOrUpdated = onDragEnteredOrUpdated
+        self.onDragExited = onDragExited
+        self.onFilesDropped = onFilesDropped
+        super.init(frame: .zero)
+
+        hostingView.frame = bounds
+        hostingView.autoresizingMask = [.width, .height]
+        addSubview(hostingView)
+        registerForDraggedTypes(ShelfPasteboardHelper.supportedFileTypes)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func isExternalFileDrag(_ sender: NSDraggingInfo) -> Bool {
+        if isInternalDragActive() { return false }
+        if let srcView = sender.draggingSource as? NSView, let p = ownerPanel, srcView.window === p {
+            return false
+        }
+        return ShelfPasteboardHelper.hasFileURLs(in: sender.draggingPasteboard)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard isExternalFileDrag(sender) else { return [] }
+        DispatchQueue.main.async {
+            self.onDragEnteredOrUpdated()
+        }
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard isExternalFileDrag(sender) else { return [] }
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        DispatchQueue.main.async {
+            self.onDragExited()
+        }
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isExternalFileDrag(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard isExternalFileDrag(sender) else { return false }
+        let urls = ShelfPasteboardHelper.extractFileURLs(from: sender.draggingPasteboard)
+        DispatchQueue.main.async {
+            if !urls.isEmpty {
+                self.onFilesDropped(urls)
+            } else {
+                self.onDragExited()
+            }
+        }
+        return !urls.isEmpty
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        DispatchQueue.main.async {
+            self.onDragExited()
         }
     }
 }

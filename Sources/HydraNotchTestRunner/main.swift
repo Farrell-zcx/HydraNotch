@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import HydraNotchCore
 import IOKit.ps
@@ -194,6 +195,49 @@ MainActor.assumeIsolated {
     focus.remainingSeconds = 1
     focus.stepOneSecond()
     check(focus.completedSessions == 1 && focus.phase == .shortBreak, "FocusTimer phase transition")
+
+    // 8. Shelf Pasteboard, Persistence & Board Drop
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let fileA = dir.appendingPathComponent("alpha.txt")
+    let fileB = dir.appendingPathComponent("beta.pdf")
+    let missingFile = dir.appendingPathComponent("does-not-exist.txt")
+    FileManager.default.createFile(atPath: fileA.path, contents: Data("alpha".utf8))
+    FileManager.default.createFile(atPath: fileB.path, contents: Data("beta".utf8))
+
+    let pbURL = NSPasteboard.withUniqueName()
+    defer { pbURL.releaseGlobally() }
+    pbURL.clearContents()
+    let refA = ((fileA as NSURL).fileReferenceURL() as NSURL?) ?? (fileA as NSURL)
+    pbURL.writeObjects([refA, fileA as NSURL, missingFile as NSURL])
+    check(ShelfPasteboardHelper.hasFileURLs(in: pbURL), "ShelfPasteboardHelper detects file URLs")
+    let extractedURLs = ShelfPasteboardHelper.extractFileURLs(from: pbURL)
+    check(
+        extractedURLs.count == 1 && extractedURLs[0].standardizedFileURL == fileA.standardizedFileURL,
+        "ShelfPasteboardHelper resolves file-reference URLs, deduplicates, and filters missing files"
+    )
+
+    let pbFilenames = NSPasteboard.withUniqueName()
+    defer { pbFilenames.releaseGlobally() }
+    pbFilenames.declareTypes([ShelfPasteboardHelper.filenamesPasteboardType], owner: nil)
+    pbFilenames.setPropertyList([fileA.path, fileB.path, missingFile.path], forType: ShelfPasteboardHelper.filenamesPasteboardType)
+    check(ShelfPasteboardHelper.hasFileURLs(in: pbFilenames), "ShelfPasteboardHelper detects NSFilenamesPboardType")
+    let extractedFilenames = ShelfPasteboardHelper.extractFileURLs(from: pbFilenames)
+    check(extractedFilenames.count == 2, "ShelfPasteboardHelper extracts NSFilenamesPboardType array")
+
+    let shelf = ClipboardShelfService(persistence: persistence)
+    shelf.addShelfURLs([fileA, fileB, fileA])
+    check(shelf.shelfFiles.count == 2, "ClipboardShelfService adds unique files")
+    let shelfReloaded = ClipboardShelfService(persistence: persistence)
+    check(shelfReloaded.shelfFiles.count == 2, "ClipboardShelfService persists shelf files")
+
+    check(
+        !state.clipboardShelfService.isDropTargetActive && !state.clipboardShelfService.isDraggingOut,
+        "Shelf drag states start inactive"
+    )
+    state.isExpanded = false
+    state.selectedTab = .media
+    state.openBoardForDrop()
+    check(state.isExpanded && state.selectedTab == .board, "openBoardForDrop opens notch on board tab")
 }
 
-print("ALL_10_SUITES_PASSED (0 failures)")
+print("ALL_SUITES_PASSED (0 failures)")

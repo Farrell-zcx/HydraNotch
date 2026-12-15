@@ -206,6 +206,23 @@ public final class AppState: ObservableObject {
         onPositionOrSizeChanged?()
     }
 
+    public func openBoardForDrop() {
+        var changed = false
+        if selectedTab != .board {
+            selectedTab = .board
+            changed = true
+        }
+        if !isExpanded {
+            captureExternalAppSnapshot()
+            isExpanded = true
+            changed = true
+        }
+        if changed {
+            onPositionOrSizeChanged?()
+            onFloatingLyricsStateChanged?()
+        }
+    }
+
     public func setExpanded(_ expanded: Bool, pin: Bool = false) {
         if expanded {
             captureExternalAppSnapshot()
@@ -271,6 +288,7 @@ public final class AppState: ObservableObject {
         }.store(in: &cancellables)
         focusService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         healthService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+        clipboardShelfService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         hydraTypeService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         batteryService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
     }

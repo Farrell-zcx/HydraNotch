@@ -6,6 +6,8 @@ import Foundation
 public final class ClipboardShelfService: ObservableObject {
     @Published public var clipboardItems: [ClipboardEntry] = []
     @Published public var shelfFiles: [ShelfFileItem] = []
+    @Published public var isDropTargetActive: Bool = false
+    @Published public var isDraggingOut: Bool = false
 
     private let persistence: PersistenceService
     private let clipboardFilename = "clipboard.json"
@@ -133,13 +135,20 @@ public final class ClipboardShelfService: ObservableObject {
     }
 
     public func addShelfURL(_ url: URL) {
-        let path = url.path
-        guard FileManager.default.fileExists(atPath: path) else { return }
+        let resolvedURL = ((url as NSURL).filePathURL ?? url).standardizedFileURL
+        let path = resolvedURL.path
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return }
         if shelfFiles.contains(where: { $0.path == path }) { return }
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        shelfFiles.insert(ShelfFileItem(path: path, filename: url.lastPathComponent, byteSize: size), at: 0)
+        shelfFiles.insert(ShelfFileItem(path: path, filename: resolvedURL.lastPathComponent, byteSize: size), at: 0)
         persistence.save(shelfFiles, filename: shelfFilename)
+    }
+
+    public func addShelfURLs(_ urls: [URL]) {
+        for url in urls {
+            addShelfURL(url)
+        }
     }
 
     public func removeShelfFile(_ id: UUID) {
@@ -187,5 +196,67 @@ public final class ClipboardShelfService: ObservableObject {
             return a.createdAt > b.createdAt
         }
         persistence.save(clipboardItems, filename: clipboardFilename)
+    }
+}
+
+public enum ShelfPasteboardHelper {
+    public static let filenamesPasteboardType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+
+    public static var supportedFileTypes: [NSPasteboard.PasteboardType] {
+        [.fileURL, filenamesPasteboardType, .URL]
+    }
+
+    public static func hasFileURLs(in pasteboard: NSPasteboard) -> Bool {
+        if let types = pasteboard.types {
+            if types.contains(.fileURL) || types.contains(filenamesPasteboardType) {
+                return true
+            }
+        }
+        return !extractFileURLs(from: pasteboard).isEmpty
+    }
+
+    public static func extractFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        var collected: [URL] = []
+        var seenPaths: Set<String> = []
+
+        func appendIfFile(_ rawURL: URL) {
+            let resolved = ((rawURL as NSURL).filePathURL ?? rawURL).standardizedFileURL
+            guard resolved.isFileURL else { return }
+            let path = resolved.path
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: path), !seenPaths.contains(path) else {
+                return
+            }
+            seenPaths.insert(path)
+            collected.append(resolved)
+        }
+
+        if let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] {
+            for url in urls {
+                appendIfFile(url)
+            }
+        }
+
+        if let filenames = pasteboard.propertyList(forType: filenamesPasteboardType) as? [String] {
+            for path in filenames {
+                appendIfFile(URL(fileURLWithPath: path))
+            }
+        }
+
+        if collected.isEmpty, let items = pasteboard.pasteboardItems {
+            for item in items {
+                if let str = item.string(forType: .fileURL) ?? item.string(forType: .URL),
+                   let url = URL(string: str) {
+                    appendIfFile(url)
+                } else if let data = item.data(forType: .fileURL),
+                          let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    appendIfFile(url)
+                }
+            }
+        }
+
+        return collected
     }
 }
