@@ -1,8 +1,8 @@
 import AVFoundation
 import AppKit
 import Carbon
+import CoreGraphics
 import CoreLocation
-import Speech
 import SwiftUI
 
 public enum ControlSection: String, CaseIterable, Identifiable {
@@ -91,7 +91,6 @@ public struct ControlCenterView: View {
 
     private enum ShortcutTarget {
         case toggleNotch
-        case dictation
         case screenshot
     }
 
@@ -291,6 +290,33 @@ public struct ControlCenterView: View {
             }
         }
 
+        settingsCard(title: "Tab Notch yang Ditampilkan (Modular Tabs)", tokens: tokens) {
+            Text("Sembunyikan tab yang jarang dipakai agar header notch lebih lega. Minimal 1 tab harus aktif.")
+                .font(.system(size: 10.5))
+                .foregroundColor(tokens.textSecondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                ForEach(NotchTab.allCases) { tab in
+                    let isShown = appState.settings.isTabVisible(tab)
+                    let isLastVisible = isShown && appState.settings.visibleTabs.count <= 1
+                    Toggle(isOn: Binding(
+                        get: { appState.settings.isTabVisible(tab) },
+                        set: { appState.settings.setTabVisible(tab, visible: $0) }
+                    )) {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.symbolName)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(tokens.accentText)
+                                .frame(width: 16)
+                            Text(tab.title)
+                                .font(.system(size: 11.5))
+                        }
+                    }
+                    .disabled(isLastVisible)
+                }
+            }
+        }
+
         settingsCard(title: "Posisi Notch (8 Preset + Custom Drag)", tokens: tokens) {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
                 ForEach(NotchPosition.allCases) { pos in
@@ -422,7 +448,14 @@ public struct ControlCenterView: View {
     private func mediaPane(tokens: HydraThemeTokens) -> some View {
         sectionHeader("Media", subtitle: "Pengaturan pemutar musik universal (Zen, Brave, Safari, Spotify, Apple Music).", tokens: tokens)
 
-        settingsCard(title: "Tampilan Pemutar & Lirik", tokens: tokens) {
+        settingsCard(title: "Tampilan Pemutar, Equalizer & Lirik", tokens: tokens) {
+            Toggle("Live Equalizer pada sayap notch (CoreAudio Process Tap)", isOn: $appState.settings.liveEqualizerEnabled)
+            Text("Opt-in: membaca spektrum audio real-time saat media diputar (otomatis nonaktif saat jeda, memakai izin System Audio Recording yang sama dengan Audio Mixer).")
+                .font(.system(size: 10.5))
+                .foregroundColor(tokens.textSecondary)
+
+            Divider().background(tokens.border)
+
             Toggle("Tampilkan lirik berjalan (di kanan Musik & bawah poni saat tertutup)", isOn: $appState.isFloatingLyricsEnabled)
             Toggle("Warnai waveform sesuai warna aksen UI", isOn: $appState.settings.coloredWaveform)
             Text("Kamu juga bisa menyalakan atau mematikan lirik cepat lewat tombol ikon lirik langsung di tab Musik.")
@@ -437,10 +470,13 @@ public struct ControlCenterView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(tokens.textPrimary)
                     Text(appState.mediaService.track.title.isEmpty
-                         ? "Putar lagu atau video di browser / Spotify untuk terhubung otomatis."
+                         ? "Putar lagu atau video di browser / Spotify / Apple Music untuk terhubung otomatis."
                          : "\(appState.mediaService.track.artist) (\(appState.mediaService.track.sourceName))")
                         .font(.system(size: 11))
                         .foregroundColor(tokens.textSecondary)
+                    Text("Backend aktif: \(appState.mediaService.activeBackend.rawValue)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(tokens.accentText)
                 }
                 Spacer()
                 Button("Segarkan") {
@@ -515,6 +551,23 @@ public struct ControlCenterView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
+        }
+
+        settingsCard(title: "Monitor Sistem & Guard task-*.log", tokens: tokens) {
+            Toggle("Aktifkan peringatan dini task-*.log (.gemini & orca)", isOn: $appState.settings.taskLogGuardEnabled)
+            if appState.settings.taskLogGuardEnabled {
+                Picker("Ambang batas ukuran log", selection: $appState.settings.taskLogWarningMB) {
+                    Text("2 MB").tag(2)
+                    Text("5 MB (Default)").tag(5)
+                    Text("10 MB").tag(10)
+                    Text("25 MB").tag(25)
+                }
+                Toggle("Tampilkan ikon peringatan di sayap tertutup saat log melampaui batas", isOn: $appState.settings.showMonitorAlertInClosedWing)
+            }
+            Toggle("Tampilkan suhu baterai/chassis AppleSmartBattery (°C) jika tersedia", isOn: $appState.settings.showBatteryTempInMonitor)
+            Text("Guard hanya membaca ukuran file task-*.log tiap 30 detik tanpa membuka/mengunci file .db dan tidak menghapus file secara otomatis.")
+                .font(.system(size: 10.5))
+                .foregroundColor(tokens.textSecondary)
         }
     }
 
@@ -618,7 +671,7 @@ public struct ControlCenterView: View {
 
     @ViewBuilder
     private func shortcutsPane(tokens: HydraThemeTokens) -> some View {
-        sectionHeader("Shortcuts", subtitle: "Pintasan keyboard global untuk buka notch, HydraType, dan HydraShot.", tokens: tokens)
+        sectionHeader("Shortcuts", subtitle: "Pintasan keyboard global untuk buka notch dan HydraShot.", tokens: tokens)
 
         settingsCard(title: "Pintasan Keyboard Global", tokens: tokens) {
             shortcutRow(
@@ -633,31 +686,32 @@ public struct ControlCenterView: View {
             Divider().background(tokens.border)
 
             shortcutRow(
-                title: "HydraType (Dikte Suara Offline)",
-                subtitle: "Tekan untuk mulai bicara, tekan lagi untuk tempel otomatis.",
-                enabled: $appState.settings.dictationEnabled,
-                binding: $appState.settings.dictationHotkey,
-                target: .dictation,
-                tokens: tokens
-            )
-
-            Divider().background(tokens.border)
-
-            shortcutRow(
-                title: "HydraShot (Screenshot, Coret, OCR)",
-                subtitle: "Pilih area layar untuk langsung dibuka di editor anotasi.",
+                title: "HydraShot (Screenshot, OCR, QR, Warna)",
+                subtitle: "Pilih area layar untuk dibuka di editor anotasi, OCR, QR Scanner, dan Eyedropper.",
                 enabled: $appState.settings.screenshotEnabled,
                 binding: $appState.settings.screenshotHotkey,
                 target: .screenshot,
                 tokens: tokens
             )
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
+                Button("Scan QR Cepat") {
+                    appState.hydraShotService.captureQuickQR()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Color Picker") {
+                    appState.colorPickerService.pickScreenColor()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
                 Button {
                     appState.hydraShotService.captureInteractiveRegion()
                 } label: {
-                    Text("Ambil Screenshot Sekarang")
+                    Text("Ambil Screenshot")
                         .font(.system(size: 11.5, weight: .semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -684,31 +738,19 @@ public struct ControlCenterView: View {
                 tokens: tokens
             )
             permissionRow(
-                title: "Mikrofon (HydraType)",
-                granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-                tokens: tokens
-            )
-            permissionRow(
-                title: "Speech Recognition (HydraType)",
-                granted: SFSpeechRecognizer.authorizationStatus() == .authorized,
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
-                tokens: tokens
-            )
-            permissionRow(
                 title: "Kamera (Cermin Meeting)",
                 granted: AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
                 tokens: tokens
             )
             permissionRow(
-                title: "Accessibility (Tempel Otomatis Dikte)",
-                granted: AXIsProcessTrusted(),
-                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                title: "Screen Recording (HydraShot, QR & Color Picker)",
+                granted: CGPreflightScreenCaptureAccess(),
+                settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
                 tokens: tokens
             )
             HStack {
-                Text("System Audio Recording (Volume Per-App)")
+                Text("System Audio Recording (Audio Mixer & Live EQ)")
                     .font(.system(size: 12))
                     .foregroundColor(tokens.textPrimary)
                 Spacer()
@@ -725,7 +767,7 @@ public struct ControlCenterView: View {
             }
         }
 
-        settingsCard(title: "HydraNotch v1.4", tokens: tokens) {
+        settingsCard(title: "HydraNotch v1.5", tokens: tokens) {
             HStack(spacing: 12) {
                 if let fullLogo = HydraBrandAssets.fullLogoImage() {
                     Image(nsImage: fullLogo)

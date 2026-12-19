@@ -19,9 +19,17 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/HydraNotch"
 chmod +x "$MACOS_DIR/HydraNotch"
 
-# Bundle transparent Hydra logo assets
+# Bundle transparent Hydra logo assets & standalone MediaRemote bridge
 cp "$ROOT_DIR/Resources/hydra-logo-full.png" "$RES_DIR/hydra-logo-full.png"
 cp "$ROOT_DIR/Resources/hydra-emblem.png" "$RES_DIR/hydra-emblem.png"
+cp "$ROOT_DIR/Resources/mediaremote_bridge.pl" "$RES_DIR/mediaremote_bridge.pl"
+chmod +x "$RES_DIR/mediaremote_bridge.pl"
+
+echo "Compiling standalone MediaRemote bridge dylib..."
+clang -dynamiclib -O2 -fobjc-arc \
+    -framework Foundation -framework CoreFoundation \
+    -o "$RES_DIR/libHydraMediaRemoteBridge.dylib" \
+    "$ROOT_DIR/Scripts/MediaRemoteBridge.m"
 
 # Generate AppIcon.icns directly from background-removed Hydra logo
 ICONSET_DIR="$ROOT_DIR/.build/AppIcon.iconset"
@@ -86,19 +94,15 @@ cat << 'PLIST' > "$CONTENTS/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.4.0</string>
+    <string>1.5.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>HydraNotch membutuhkan akses mikrofon untuk fitur dikte suara HydraType.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>HydraNotch membutuhkan Speech Recognition untuk mengubah suara menjadi teks di Mac kamu.</string>
     <key>NSCameraUsageDescription</key>
     <string>HydraNotch membutuhkan kamera untuk menampilkan cermin sebelum meeting.</string>
     <key>NSAppleEventsUsageDescription</key>
@@ -106,7 +110,7 @@ cat << 'PLIST' > "$CONTENTS/Info.plist"
     <key>NSLocationUsageDescription</key>
     <string>HydraNotch menggunakan lokasi perangkat Mac untuk menghitung jadwal sholat sesuai kota saat ini.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>HydraNotch menggunakan CoreAudio Process Tap untuk mengatur volume output per aplikasi tanpa mengubah volume master Mac.</string>
+    <string>HydraNotch menggunakan CoreAudio Process Tap untuk mengatur volume output per aplikasi dan Live Equalizer tanpa mengubah volume master Mac.</string>
 </dict>
 </plist>
 PLIST

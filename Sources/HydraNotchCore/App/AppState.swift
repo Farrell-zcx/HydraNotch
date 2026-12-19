@@ -8,6 +8,9 @@ public final class AppState: ObservableObject {
     @Published public var settings: AppSettings {
         didSet {
             persistence.save(settings, filename: settingsFilename)
+            if settings.liveEqualizerEnabled && !oldValue.liveEqualizerEnabled {
+                audioMixerService.resetEqualizerPermissionRetry()
+            }
             applySettingsChange()
         }
     }
@@ -34,12 +37,25 @@ public final class AppState: ObservableObject {
     public let audioMixerService: AudioMixerService
     public let cameraMirrorService: CameraMirrorService
     public let healthService: RemindersHealthService
-    public let hydraTypeService: HydraTypeService
     public let hydraShotService: HydraShotService
+    public let colorPickerService: HydraColorPickerService
     public let batteryService: BatteryService
+    public let systemMonitorService: SystemAgentMonitorService
+
+    public var audioSpectrumStore: AudioSpectrumStore {
+        audioMixerService.spectrumStore
+    }
+
+    public var visibleTabs: [NotchTab] {
+        settings.visibleTabs
+    }
+
+    public var hasActiveTaskLogAlert: Bool {
+        settings.taskLogGuardEnabled && !systemMonitorService.activeUnacknowledgedAlerts.isEmpty
+    }
 
     public var onShowControlCenter: (() -> Void)?
-    public var onShowHydraShotEditor: ((NSImage) -> Void)?
+    public var onShowHydraShotEditor: ((NSImage, HydraShotInitialMode) -> Void)?
     public var onPositionOrSizeChanged: (() -> Void)?
     public var onFloatingLyricsStateChanged: (() -> Void)?
     public var onMenuBarVisibilityChanged: ((Bool) -> Void)?
@@ -49,12 +65,14 @@ public final class AppState: ObservableObject {
     private var fullscreenTimer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var alertDismissTask: Task<Void, Never>?
+    private var isDisplayAsleep: Bool = false
 
     public init(persistence: PersistenceService = PersistenceService()) {
         self.persistence = persistence
         let loadedSettings = persistence.load(AppSettings.self, filename: settingsFilename) ?? AppSettings()
         self.settings = loadedSettings
-        self.selectedTab = loadedSettings.rememberLastTab ? loadedSettings.lastOpenedTab : .media
+        let initialTab = loadedSettings.rememberLastTab ? loadedSettings.lastOpenedTab : .media
+        self.selectedTab = loadedSettings.isTabVisible(initialTab) ? initialTab : (loadedSettings.visibleTabs.first ?? .media)
         self.hardwareMetrics = HardwareNotchMetrics.measure(
             for: NSScreen.main ?? NSScreen.screens.first,
             wingWidthCm: loadedSettings.wingWidthCm
@@ -71,9 +89,10 @@ public final class AppState: ObservableObject {
         self.audioMixerService = AudioMixerService()
         self.cameraMirrorService = CameraMirrorService()
         self.healthService = RemindersHealthService(persistence: persistence)
-        self.hydraTypeService = HydraTypeService()
         self.hydraShotService = HydraShotService()
+        self.colorPickerService = HydraColorPickerService()
         self.batteryService = BatteryService()
+        self.systemMonitorService = SystemAgentMonitorService()
 
         captureExternalAppSnapshot()
         wireCallbacks()
@@ -108,6 +127,7 @@ public final class AppState: ObservableObject {
         audioMixerService.refresh()
         healthService.start()
         batteryService.start()
+        systemMonitorService.start()
 
         fullscreenTimer?.invalidate()
         let fsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
@@ -141,8 +161,21 @@ public final class AppState: ObservableObject {
             let spaceObs = nc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.checkFullscreen() }
             }
-            workspaceObservers = [appObs, spaceObs]
+            let sleepObs = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isDisplayAsleep = true
+                    self?.syncLiveEqualizer()
+                }
+            }
+            let wakeObs = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.isDisplayAsleep = false
+                    self?.syncLiveEqualizer()
+                }
+            }
+            workspaceObservers = [appObs, spaceObs, sleepObs, wakeObs]
         }
+        syncLiveEqualizer()
     }
 
     public func stopBackgroundServices() {
@@ -153,6 +186,8 @@ public final class AppState: ObservableObject {
         healthService.stop()
         batteryService.stop()
         audioMixerService.stop()
+        systemMonitorService.setDetailPollingActive(false)
+        systemMonitorService.stop()
         fullscreenTimer?.invalidate()
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
@@ -162,8 +197,9 @@ public final class AppState: ObservableObject {
     }
 
     public var currentMood: HydraMood {
-        if hydraTypeService.status == .listening { return .listening }
-        if alertPillMessage != nil || healthService.activeNudgeBanner != nil { return .alert }
+        if alertPillMessage != nil || healthService.activeNudgeBanner != nil || hasActiveTaskLogAlert {
+            return .alert
+        }
         if focusService.isRunning {
             return focusService.phase == .focus ? .focus : .breakTime
         }
@@ -203,6 +239,7 @@ public final class AppState: ObservableObject {
         if tab != .mirror {
             cameraMirrorService.stopCamera()
         }
+        syncMonitorDetailPolling()
         onPositionOrSizeChanged?()
     }
 
@@ -217,6 +254,7 @@ public final class AppState: ObservableObject {
             isExpanded = true
             changed = true
         }
+        syncMonitorDetailPolling()
         if changed {
             onPositionOrSizeChanged?()
             onFloatingLyricsStateChanged?()
@@ -227,7 +265,9 @@ public final class AppState: ObservableObject {
         if expanded {
             captureExternalAppSnapshot()
             if !settings.rememberLastTab {
-                selectedTab = .media
+                selectedTab = settings.visibleTabs.first ?? .media
+            } else if !settings.isTabVisible(selectedTab) {
+                selectedTab = settings.visibleTabs.first ?? .media
             }
             isExpanded = true
             if pin { isPinnedOpen = true }
@@ -240,6 +280,7 @@ public final class AppState: ObservableObject {
             isPinnedOpen = false
             cameraMirrorService.stopCamera()
         }
+        syncMonitorDetailPolling()
         onPositionOrSizeChanged?()
         onFloatingLyricsStateChanged?()
     }
@@ -255,6 +296,20 @@ public final class AppState: ObservableObject {
         task.arguments = ["-n", bundleURL.path]
         try? task.run()
         NSApp.terminate(nil)
+    }
+
+    private func syncMonitorDetailPolling() {
+        systemMonitorService.setDetailPollingActive(isExpanded && selectedTab == .monitor)
+    }
+
+    private func syncLiveEqualizer() {
+        audioMixerService.syncLiveEqualizer(
+            enabled: settings.liveEqualizerEnabled,
+            isPlaying: mediaService.track.isPlaying,
+            activeBundleID: mediaService.track.bundleIdentifier,
+            runningAudioApps: mediaService.activeAudioApps,
+            isDisplayAsleepOrHidden: isHiddenForFullscreen || isDisplayAsleep
+        )
     }
 
     private func updateLyricsPrecisionMode() {
@@ -274,8 +329,14 @@ public final class AppState: ObservableObject {
         healthService.onAlertTriggered = { [weak self] msg in
             self?.showNudge(msg)
         }
-        hydraShotService.onImageCaptured = { [weak self] img in
-            self?.onShowHydraShotEditor?(img)
+        hydraShotService.onImageCaptured = { [weak self] img, initialMode in
+            self?.onShowHydraShotEditor?(img, initialMode)
+        }
+        colorPickerService.onColorPicked = { [weak self] info in
+            self?.showNudge("Warna \(info.hex) (\(info.rgb)) disalin ke clipboard")
+        }
+        systemMonitorService.onTaskLogAlertTriggered = { [weak self] alert in
+            self?.showNudge("Log agent besar: \(alert.filename) (\(String(format: "%.1f MB", alert.sizeMB)))")
         }
 
         mediaService.objectWillChange.sink { [weak self] _ in
@@ -283,25 +344,39 @@ public final class AppState: ObservableObject {
             self.objectWillChange.send()
             DispatchQueue.main.async { [weak self] in
                 self?.updateLyricsPrecisionMode()
+                self?.syncLiveEqualizer()
                 self?.onFloatingLyricsStateChanged?()
             }
         }.store(in: &cancellables)
         focusService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         healthService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         clipboardShelfService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
-        hydraTypeService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
         batteryService.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
+
+        // Only forward alert state changes from systemMonitorService so 3s detail ticks never redraw unrelated views
+        systemMonitorService.$taskLogAlerts
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        systemMonitorService.$dismissedAlertPaths
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     private func applySettingsChange() {
         refreshHardwareMetrics()
+        if !settings.isTabVisible(selectedTab) {
+            selectedTab = settings.visibleTabs.first ?? .media
+            syncMonitorDetailPolling()
+        }
         focusService.updateDurations(
             focus: settings.focusMinutes,
             shortBreak: settings.shortBreakMinutes,
             longBreak: settings.longBreakMinutes
         )
         healthService.configure(settings: settings)
-        hydraTypeService.configure(settings: settings)
+        systemMonitorService.configure(settings: settings)
         HotkeyService.shared.registerAll(
             toggleNotchEnabled: settings.toggleNotchHotkeyEnabled,
             toggleNotchBinding: settings.toggleNotchHotkey,
@@ -309,14 +384,6 @@ public final class AppState: ObservableObject {
                 Task { @MainActor in
                     guard let self = self else { return }
                     self.setExpanded(!self.isExpanded, pin: !self.isExpanded)
-                }
-            },
-            dictationEnabled: settings.dictationEnabled,
-            dictationBinding: settings.dictationHotkey,
-            onDictation: { [weak self] in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    self.hydraTypeService.toggleDictation(settings: self.settings)
                 }
             },
             screenshotEnabled: settings.screenshotEnabled,
@@ -327,6 +394,7 @@ public final class AppState: ObservableObject {
                 }
             }
         )
+        syncLiveEqualizer()
         onMenuBarVisibilityChanged?(settings.showMenuBarIcon)
         onPositionOrSizeChanged?()
         onFloatingLyricsStateChanged?()
@@ -337,6 +405,7 @@ public final class AppState: ObservableObject {
         case .neverHide:
             if isHiddenForFullscreen {
                 isHiddenForFullscreen = false
+                syncLiveEqualizer()
                 onPositionOrSizeChanged?()
                 onFloatingLyricsStateChanged?()
             }
@@ -361,6 +430,7 @@ public final class AppState: ObservableObject {
     private func applyFullscreenState(_ hidden: Bool) {
         if hidden != isHiddenForFullscreen {
             isHiddenForFullscreen = hidden
+            syncLiveEqualizer()
             if hidden && isExpanded {
                 setExpanded(false)
             } else {

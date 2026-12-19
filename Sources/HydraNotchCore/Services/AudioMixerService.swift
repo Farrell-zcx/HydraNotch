@@ -17,14 +17,81 @@ public final class AudioMixerService: ObservableObject {
     @Published public var appChannels: [AppMixerChannel] = []
     @Published public var tapErrorMessage: String?
 
+    public let spectrumStore: AudioSpectrumStore
+
     private let tapEngine = ProcessAudioTapEngine()
     private var savedLevels: [String: (volume: Double, muted: Bool)] = [:]
     private let workQueue = DispatchQueue(label: "com.hydranotch.audiomixer", qos: .utility)
+    private var eqPauseGraceTask: Task<Void, Never>?
+    private var eqPermissionFailedThisSession = false
 
-    public init() {}
+    public init() {
+        self.spectrumStore = AudioSpectrumStore(buffer: tapEngine.spectrumBuffer)
+    }
 
     public func stop() {
+        eqPauseGraceTask?.cancel()
+        eqPauseGraceTask = nil
+        spectrumStore.setActive(false)
         tapEngine.stopAllTaps()
+    }
+
+    public func resetEqualizerPermissionRetry() {
+        eqPermissionFailedThisSession = false
+    }
+
+    // Event-driven live equalizer controller with 2.5s pause grace teardown and zero idle CPU
+    public func syncLiveEqualizer(
+        enabled: Bool,
+        isPlaying: Bool,
+        activeBundleID: String,
+        runningAudioApps: [ActiveAudioProcess],
+        isDisplayAsleepOrHidden: Bool
+    ) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let shouldRun = enabled && isPlaying && !isDisplayAsleepOrHidden && !reduceMotion && !eqPermissionFailedThisSession
+
+        if shouldRun {
+            eqPauseGraceTask?.cancel()
+            eqPauseGraceTask = nil
+
+            let matched = runningAudioApps.first { $0.bundleIdentifier == activeBundleID }
+                ?? runningAudioApps.first { $0.isRunningOutput }
+            let targetBundle = matched?.bundleIdentifier ?? (activeBundleID.isEmpty ? nil : activeBundleID)
+            let objectIDs = matched?.audioObjectIDs ?? []
+
+            let ok = tapEngine.setSpectrumMonitoring(
+                enabled: true,
+                activeBundleID: targetBundle,
+                processObjectIDs: objectIDs
+            )
+            if ok {
+                spectrumStore.setActive(true)
+            } else {
+                eqPermissionFailedThisSession = true
+                spectrumStore.setActive(false)
+            }
+            return
+        }
+
+        if !enabled || isDisplayAsleepOrHidden || reduceMotion {
+            eqPauseGraceTask?.cancel()
+            eqPauseGraceTask = nil
+            _ = tapEngine.setSpectrumMonitoring(enabled: false, activeBundleID: nil, processObjectIDs: [])
+            spectrumStore.setActive(false)
+            return
+        }
+
+        // Media paused/stopped: keep brief 2.5s grace window so track transitions don't thrash taps
+        if eqPauseGraceTask == nil && (tapEngine.isSpectrumTapRunning || spectrumStore.isLiveActive) {
+            eqPauseGraceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !Task.isCancelled, let self = self else { return }
+                _ = self.tapEngine.setSpectrumMonitoring(enabled: false, activeBundleID: nil, processObjectIDs: [])
+                self.spectrumStore.setActive(false)
+                self.eqPauseGraceTask = nil
+            }
+        }
     }
 
     public func refresh() {

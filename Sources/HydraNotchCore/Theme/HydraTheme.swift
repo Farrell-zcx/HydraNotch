@@ -334,6 +334,61 @@ public struct MiniWaveformView: View {
     }
 }
 
+public struct LiveEqualizerBarsView: View {
+    @ObservedObject public var spectrumStore: AudioSpectrumStore
+    public let isPlaying: Bool
+    public let isLiveEnabled: Bool
+    public let barCount: Int
+    public var accentColor: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(
+        spectrumStore: AudioSpectrumStore,
+        isPlaying: Bool,
+        isLiveEnabled: Bool,
+        barCount: Int = 3,
+        accentColor: Color = HydraColors.monoLight
+    ) {
+        self.spectrumStore = spectrumStore
+        self.isPlaying = isPlaying
+        self.isLiveEnabled = isLiveEnabled
+        self.barCount = min(5, max(3, barCount))
+        self.accentColor = accentColor
+    }
+
+    public var body: some View {
+        if isLiveEnabled && spectrumStore.isLiveActive && !reduceMotion {
+            let count = barCount
+            let totalWidth = CGFloat(count) * 2.2 + CGFloat(count - 1) * 1.8
+            HStack(spacing: 1.8) {
+                ForEach(0..<count, id: \.self) { idx in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(isPlaying ? accentColor : HydraColors.textSecondaryDark.opacity(0.55))
+                        .frame(width: 2.2, height: 12)
+                        .scaleEffect(x: 1.0, y: bandLevel(for: idx, total: count), anchor: .bottom)
+                        .animation(.linear(duration: 0.06), value: spectrumStore.levels)
+                }
+            }
+            .frame(width: totalWidth, height: 12)
+        } else {
+            MiniWaveformView(isPlaying: isPlaying, accentColor: accentColor)
+        }
+    }
+
+    private func bandLevel(for index: Int, total: Int) -> CGFloat {
+        let levels = spectrumStore.levels
+        guard levels.count >= 5 else { return 0.25 }
+        if total == 3 {
+            switch index {
+            case 0: return max(levels[0], levels[1] * 0.85)
+            case 1: return levels[2]
+            default: return max(levels[3], levels[4])
+            }
+        }
+        return levels[min(index, levels.count - 1)]
+    }
+}
+
 public enum HydraBrandAssets {
     private static let cachedEmblem: NSImage? = loadTemplatePNG(named: "hydra-emblem")
     private static let cachedFullLogo: NSImage? = loadTemplatePNG(named: "hydra-logo-full")
@@ -399,7 +454,6 @@ public struct HydraMascotView: View {
         case .focus: return "mode fokus"
         case .breakTime: return "istirahat"
         case .alert: return "pengingat aktif"
-        case .listening: return "mendengarkan dikte"
         }
     }
 }

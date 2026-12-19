@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct MediaTabView: View {
     @ObservedObject public var media: MediaService
+    public let spectrumStore: AudioSpectrumStore
     public let settings: AppSettings
     public let isFloatingLyricsEnabled: Bool
     public let onToggleFloatingLyrics: () -> Void
@@ -9,12 +10,14 @@ public struct MediaTabView: View {
 
     public init(
         media: MediaService,
+        spectrumStore: AudioSpectrumStore,
         settings: AppSettings,
         isFloatingLyricsEnabled: Bool = false,
         onToggleFloatingLyrics: @escaping () -> Void = {},
         tokens: HydraThemeTokens
     ) {
         self.media = media
+        self.spectrumStore = spectrumStore
         self.settings = settings
         self.isFloatingLyricsEnabled = isFloatingLyricsEnabled
         self.onToggleFloatingLyrics = onToggleFloatingLyrics
@@ -73,7 +76,13 @@ public struct MediaTabView: View {
                                 .foregroundColor(tokens.accentText)
                                 .cornerRadius(4)
                             if media.track.isPlaying {
-                                MiniWaveformView(isPlaying: true, accentColor: waveColor)
+                                LiveEqualizerBarsView(
+                                    spectrumStore: spectrumStore,
+                                    isPlaying: true,
+                                    isLiveEnabled: settings.liveEqualizerEnabled,
+                                    barCount: 5,
+                                    accentColor: waveColor
+                                )
                             }
                         }
 

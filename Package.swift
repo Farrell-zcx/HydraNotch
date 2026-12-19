@@ -19,11 +19,11 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ],
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreAudio"),
-                .linkedFramework("Speech"),
                 .linkedFramework("Vision"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreLocation"),

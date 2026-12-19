@@ -117,11 +117,12 @@ public struct NotchRootView: View {
         let batt = appState.batteryService.snapshot
         let showExpandedWingText = wingPoints >= 42
         let waveColor = appState.settings.coloredWaveform ? tokens.accentText : HydraColors.textPrimaryDark
+        let eqBarCount = wingPoints >= 40 ? 5 : 3
 
-        if appState.hydraTypeService.status == .listening {
-            Image(systemName: "mic.fill")
+        if appState.settings.showMonitorAlertInClosedWing && appState.hasActiveTaskLogAlert {
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(tokens.accentText)
+                .foregroundColor(HydraColors.amberAlert)
         } else if appState.alertPillMessage != nil {
             Image(systemName: "bell.badge.fill")
                 .font(.system(size: 10, weight: .semibold))
@@ -138,7 +139,13 @@ public struct NotchRootView: View {
                     .foregroundColor(tokens.accentText)
             }
         } else if !appState.mediaService.track.title.isEmpty {
-            MiniWaveformView(isPlaying: appState.mediaService.track.isPlaying, accentColor: waveColor)
+            LiveEqualizerBarsView(
+                spectrumStore: appState.audioSpectrumStore,
+                isPlaying: appState.mediaService.track.isPlaying,
+                isLiveEnabled: appState.settings.liveEqualizerEnabled,
+                barCount: eqBarCount,
+                accentColor: waveColor
+            )
         } else if appState.settings.showBatteryInClosedWing && batt.hasBattery && (batt.isCharging || batt.isLowBattery) {
             HStack(spacing: 2) {
                 Image(systemName: batt.isCharging ? "bolt.fill" : "battery.25percent")
@@ -170,16 +177,25 @@ public struct NotchRootView: View {
 
         return VStack(spacing: 8) {
             HStack(spacing: 0) {
-                // Left of physical camera notch: single-row Gliese tab selector
+                // Left of physical camera notch: single-row Gliese tab selector (respects modular visibility)
                 HStack(spacing: 2) {
-                    ForEach(NotchTab.allCases) { tab in
+                    ForEach(appState.visibleTabs) { tab in
                         let selected = appState.selectedTab == tab
+                        let showAlertDot = (tab == .monitor && appState.hasActiveTaskLogAlert)
                         Button {
                             appState.selectTab(tab)
                         } label: {
                             HStack(spacing: 3) {
-                                Image(systemName: tab.symbolName)
-                                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: tab.symbolName)
+                                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                    if showAlertDot {
+                                        Circle()
+                                            .fill(HydraColors.amberAlert)
+                                            .frame(width: 4.5, height: 4.5)
+                                            .offset(x: 2, y: -2)
+                                    }
+                                }
                                 if selected {
                                     Text(tab.title)
                                         .font(.system(size: 10, weight: .semibold))
@@ -234,8 +250,24 @@ public struct NotchRootView: View {
                         .accessibilityLabel("Tutup pengingat")
                     }
 
-                    headerIconButton(symbol: "camera.metering.center.weighted", helpText: "HydraShot: Screenshot & OCR", tokens: tokens) {
+                    // HydraShot quick button: left-click triggers Screenshot immediately; right-click opens QR & Color Picker menu
+                    headerIconButton(
+                        symbol: "camera.metering.center.weighted",
+                        helpText: "HydraShot: Klik untuk Screenshot, klik kanan untuk Scan QR & Color Picker",
+                        tokens: tokens
+                    ) {
                         appState.hydraShotService.captureInteractiveRegion()
+                    }
+                    .contextMenu {
+                        Button("Screenshot & Anotasi") {
+                            appState.hydraShotService.captureInteractiveRegion()
+                        }
+                        Button("Scan QR Cepat") {
+                            appState.hydraShotService.captureQuickQR()
+                        }
+                        Button("Color Picker (HEX / RGB)") {
+                            appState.colorPickerService.pickScreenColor()
+                        }
                     }
                     headerIconButton(symbol: "gearshape", helpText: "Pengaturan HydraNotch", tokens: tokens) {
                         appState.onShowControlCenter?()
@@ -264,6 +296,7 @@ public struct NotchRootView: View {
                 case .media:
                     MediaTabView(
                         media: appState.mediaService,
+                        spectrumStore: appState.audioSpectrumStore,
                         settings: appState.settings,
                         isFloatingLyricsEnabled: appState.isFloatingLyricsEnabled,
                         onToggleFloatingLyrics: { appState.toggleFloatingLyrics() },
@@ -281,8 +314,8 @@ public struct NotchRootView: View {
                     MirrorTabView(mirror: appState.cameraMirrorService, shapeStyle: appState.settings.mirrorShape, tokens: tokens)
                 case .health:
                     HealthPrayerTabView(health: appState.healthService, settings: appState.settings, tokens: tokens)
-                case .dictation:
-                    HydraTypeTabView(appState: appState, hydraType: appState.hydraTypeService, tokens: tokens)
+                case .monitor:
+                    SystemMonitorTabView(monitor: appState.systemMonitorService, settings: appState.settings, tokens: tokens)
                 }
             }
             .padding(.horizontal, 12)

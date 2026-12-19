@@ -233,10 +233,12 @@ public final class MediaService: ObservableObject {
     @Published public var activeLyricIndex: Int?
     @Published public var lyricsOffsetSeconds: Double = 0.0
     @Published public var activeAudioApps: [ActiveAudioProcess] = []
+    @Published public var activeBackend: MediaBackendKind = .coreAudioOnly
 
     private var timer: Timer?
     private var lyricsPrecisionTimer: Timer?
     private var streamProcess: Process?
+    private var distributedObservers: [NSObjectProtocol] = []
     private var lastTrackSignature: String = ""
     private var lastArtworkHash: Int = 0
     private var lastAnchoredPosition: Double = 0
@@ -256,6 +258,7 @@ public final class MediaService: ObservableObject {
     public func start() {
         refreshNow()
         startStreamIfAvailable()
+        installDistributedObservers()
         timer?.invalidate()
         let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -274,6 +277,28 @@ public final class MediaService: ObservableObject {
         streamProcess?.terminationHandler = nil
         streamProcess?.terminate()
         streamProcess = nil
+        let dnc = DistributedNotificationCenter.default()
+        for obs in distributedObservers {
+            dnc.removeObserver(obs)
+        }
+        distributedObservers.removeAll()
+    }
+
+    private func installDistributedObservers() {
+        guard distributedObservers.isEmpty else { return }
+        let dnc = DistributedNotificationCenter.default()
+        let names: [Notification.Name] = [
+            Notification.Name("com.spotify.client.PlaybackStateChanged"),
+            Notification.Name("com.apple.Music.playerInfo")
+        ]
+        for name in names {
+            let obs = dnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshNow()
+                }
+            }
+            distributedObservers.append(obs)
+        }
     }
 
     public func setHighPrecisionLyricsMode(_ enabled: Bool) {
@@ -344,20 +369,28 @@ public final class MediaService: ObservableObject {
         isPolling = true
         workQueue.async { [weak self] in
             let runningAudio = Self.queryActiveAudioProcesses()
-            let detected = Self.pollUniversalMedia(runningAudio: runningAudio)
+            let (detected, backend) = Self.pollUniversalMedia(runningAudio: runningAudio)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isPolling = false
                 self.activeAudioApps = runningAudio
+                if self.activeBackend != backend {
+                    self.activeBackend = backend
+                }
                 self.applyTrack(detected)
             }
         }
     }
 
     public func togglePlayPause() {
+        let currentBundle = track.bundleIdentifier
         workQueue.async {
             if let bin = Self.mediaControlBinary() {
                 Self.runProcess(bin, args: ["toggle-play-pause"])
+            } else if MediaFallbackProvider.bundledBridgePaths() != nil {
+                _ = MediaFallbackProvider.runBundledBridge(action: "toggle")
+            } else if MediaFallbackProvider.sendAppleScriptCommand(bundleID: currentBundle, command: "toggle") {
+                // Handled cleanly via AppleScript
             } else {
                 Self.sendSystemMediaKey(16)
             }
@@ -368,9 +401,14 @@ public final class MediaService: ObservableObject {
     }
 
     public func nextTrack() {
+        let currentBundle = track.bundleIdentifier
         workQueue.async {
             if let bin = Self.mediaControlBinary() {
                 Self.runProcess(bin, args: ["next-track"])
+            } else if MediaFallbackProvider.bundledBridgePaths() != nil {
+                _ = MediaFallbackProvider.runBundledBridge(action: "next")
+            } else if MediaFallbackProvider.sendAppleScriptCommand(bundleID: currentBundle, command: "next") {
+                // Handled cleanly via AppleScript
             } else {
                 Self.sendSystemMediaKey(17)
             }
@@ -381,9 +419,14 @@ public final class MediaService: ObservableObject {
     }
 
     public func previousTrack() {
+        let currentBundle = track.bundleIdentifier
         workQueue.async {
             if let bin = Self.mediaControlBinary() {
                 Self.runProcess(bin, args: ["previous-track"])
+            } else if MediaFallbackProvider.bundledBridgePaths() != nil {
+                _ = MediaFallbackProvider.runBundledBridge(action: "previous")
+            } else if MediaFallbackProvider.sendAppleScriptCommand(bundleID: currentBundle, command: "previous") {
+                // Handled cleanly via AppleScript
             } else {
                 Self.sendSystemMediaKey(18)
             }
@@ -396,6 +439,7 @@ public final class MediaService: ObservableObject {
     public func seek(to seconds: Double) {
         let upper = track.durationSeconds > 1 ? track.durationSeconds : max(seconds, 600)
         let clamped = max(0, min(upper, seconds))
+        let currentBundle = track.bundleIdentifier
         track.positionSeconds = clamped
         lastAnchoredPosition = clamped
         lastPositionAnchorTime = Date()
@@ -403,6 +447,10 @@ public final class MediaService: ObservableObject {
         workQueue.async {
             if let bin = Self.mediaControlBinary() {
                 Self.runProcess(bin, args: ["seek", String(format: "%.2f", clamped)])
+            } else if MediaFallbackProvider.bundledBridgePaths() != nil {
+                _ = MediaFallbackProvider.runBundledBridge(action: "seek", arg: String(format: "%.2f", clamped))
+            } else {
+                _ = MediaFallbackProvider.sendAppleScriptCommand(bundleID: currentBundle, command: "seek", seekSeconds: clamped)
             }
         }
     }
@@ -422,15 +470,31 @@ public final class MediaService: ObservableObject {
         fetchLyrics(title: track.title, artist: track.artist, duration: track.durationSeconds)
     }
 
-    // Real-time Now Playing event stream for immediate updates from Zen, Brave, Safari, Spotify, and Music
+    // Real-time Now Playing event stream: Tier 1 external media-control -> Tier 2A bundled MediaRemote bridge
     private func startStreamIfAvailable() {
-        guard streamProcess == nil, let bin = Self.mediaControlBinary() else { return }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["stream", "--no-diff"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        guard streamProcess == nil else { return }
+
+        let proc: Process
+        let pipe: Pipe
+        let backend: MediaBackendKind
+
+        if let bin = Self.mediaControlBinary() {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = ["stream", "--no-diff"]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = Pipe()
+            proc = p
+            pipe = out
+            backend = .externalMediaControl
+        } else if let bundled = MediaFallbackProvider.makeBundledStreamProcess() {
+            proc = bundled.0
+            pipe = bundled.1
+            backend = .bundledMediaRemote
+        } else {
+            return
+        }
 
         let lineBuffer = StreamLineBuffer()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -439,6 +503,7 @@ public final class MediaService: ObservableObject {
             for lineData in lineBuffer.appendAndPopLines(chunk) {
                 if let parsed = Self.parseMediaControlJSON(lineData, isStreamWrapper: true) {
                     DispatchQueue.main.async {
+                        self?.activeBackend = backend
                         self?.applyTrack(parsed)
                     }
                 }
@@ -454,6 +519,7 @@ public final class MediaService: ObservableObject {
         do {
             try proc.run()
             streamProcess = proc
+            activeBackend = backend
         } catch {
             streamProcess = nil
         }
@@ -773,46 +839,79 @@ public final class MediaService: ObservableObject {
         return nil
     }
 
-    nonisolated private static func pollUniversalMedia(runningAudio: [ActiveAudioProcess]) -> MediaTrackInfo {
-        let mcTrack: MediaTrackInfo? = {
-            if let bin = mediaControlBinary(),
-               let data = runProcessData(bin, args: ["get", "--now"]),
-               let parsed = parseMediaControlJSON(data, isStreamWrapper: false),
-               !parsed.title.isEmpty {
-                return parsed
+    nonisolated private static func pollUniversalMedia(runningAudio: [ActiveAudioProcess]) -> (MediaTrackInfo, MediaBackendKind) {
+        // Tier 1: External media-control CLI (if installed via Homebrew)
+        if let bin = mediaControlBinary(),
+           let data = runProcessData(bin, args: ["get", "--now"]),
+           let mc = parseMediaControlJSON(data, isStreamWrapper: false),
+           !mc.title.isEmpty {
+            if mc.isPlaying {
+                return (mc, .externalMediaControl)
             }
-            return nil
-        }()
+            if let spotify = MediaFallbackProvider.querySpotifyFallback(), spotify.isPlaying {
+                return (spotify, .nativeAppleScript)
+            }
+            if let music = MediaFallbackProvider.queryAppleMusicFallback(), music.isPlaying {
+                return (music, .nativeAppleScript)
+            }
+            return (mc, .externalMediaControl)
+        }
 
-        // If media-control reports a paused track, prefer Spotify if Spotify is actively playing
-        if let mc = mcTrack, mc.isPlaying {
-            return mc
+        // Tier 2A: Bundled Standalone MediaRemote Bridge (Perl + libHydraMediaRemoteBridge.dylib)
+        if let data = MediaFallbackProvider.runBundledBridge(action: "get"),
+           let bridgeTrack = parseMediaControlJSON(data, isStreamWrapper: false),
+           !bridgeTrack.title.isEmpty {
+            if bridgeTrack.isPlaying {
+                return (bridgeTrack, .bundledMediaRemote)
+            }
+            if let spotify = MediaFallbackProvider.querySpotifyFallback(), spotify.isPlaying {
+                return (spotify, .nativeAppleScript)
+            }
+            if let music = MediaFallbackProvider.queryAppleMusicFallback(), music.isPlaying {
+                return (music, .nativeAppleScript)
+            }
+            return (bridgeTrack, .bundledMediaRemote)
         }
-        if let spotify = querySpotifyFallback(), spotify.isPlaying {
-            return spotify
+
+        // Tier 2B: Pure Native Public API Fallback (Spotify, Apple Music, Safari/Chrome/Brave/Arc, Zen/Firefox window title)
+        let spotify = MediaFallbackProvider.querySpotifyFallback()
+        if let sp = spotify, sp.isPlaying {
+            return (sp, .nativeAppleScript)
         }
-        if let mc = mcTrack {
-            return mc
+        let music = MediaFallbackProvider.queryAppleMusicFallback()
+        if let am = music, am.isPlaying {
+            return (am, .nativeAppleScript)
         }
-        if let spotify = querySpotifyFallback() {
-            return spotify
+        if let browser = MediaFallbackProvider.queryBrowserFallback(runningAudio: runningAudio) {
+            return (browser, .nativeAppleScript)
         }
+        if let sp = spotify {
+            return (sp, .nativeAppleScript)
+        }
+        if let am = music {
+            return (am, .nativeAppleScript)
+        }
+
+        // Tier 3: CoreAudio active audio process fallback
         if let firstAudio = runningAudio.first(where: { $0.isRunningOutput }) {
-            return MediaTrackInfo(
-                sourceName: friendlyAppName(bundleID: firstAudio.bundleIdentifier, fallbackName: firstAudio.name),
-                bundleIdentifier: firstAudio.bundleIdentifier,
-                title: "Audio aktif dari \(firstAudio.name)",
-                artist: firstAudio.name,
-                album: "",
-                isPlaying: true,
-                positionSeconds: 0,
-                durationSeconds: 0,
-                artworkURL: nil,
-                artworkData: nil,
-                canSeek: false
+            return (
+                MediaTrackInfo(
+                    sourceName: friendlyAppName(bundleID: firstAudio.bundleIdentifier, fallbackName: firstAudio.name),
+                    bundleIdentifier: firstAudio.bundleIdentifier,
+                    title: "Audio aktif dari \(firstAudio.name)",
+                    artist: firstAudio.name,
+                    album: "",
+                    isPlaying: true,
+                    positionSeconds: 0,
+                    durationSeconds: 0,
+                    artworkURL: nil,
+                    artworkData: nil,
+                    canSeek: false
+                ),
+                .coreAudioOnly
             )
         }
-        return .empty
+        return (.empty, .coreAudioOnly)
     }
 
     nonisolated public static func parseMediaControlJSON(_ data: Data, isStreamWrapper: Bool) -> MediaTrackInfo? {
@@ -852,6 +951,9 @@ public final class MediaService: ObservableObject {
         var canSeek = false
         if let cmds = payload["supportedCommands"] as? [[String: Any]] {
             canSeek = cmds.contains { ($0["name"] as? String) == "SeekToPlaybackPosition" && ($0["enabled"] as? Bool) == true }
+        } else if duration > 1 {
+            // Bundled bridge omits supportedCommands array; enable seek when duration is known
+            canSeek = true
         }
         let fallbackName = pid > 0 ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "") : ""
         let sourceName = friendlyAppName(bundleID: bundleID, fallbackName: fallbackName)
@@ -1031,39 +1133,6 @@ public final class MediaService: ObservableObject {
                 if a.isRunningOutput != b.isRunningOutput { return a.isRunningOutput && !b.isRunningOutput }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
-    }
-
-    nonisolated private static func querySpotifyFallback() -> MediaTrackInfo? {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty else {
-            return nil
-        }
-        let script = """
-        tell application "Spotify"
-            set st to player state as string
-            if st is "stopped" then return ""
-            return st & "||" & (name of current track) & "||" & (artist of current track) & "||" & (album of current track) & "||" & (player position as string) & "||" & (((duration of current track) / 1000.0) as string) & "||" & (artwork url of current track)
-        end tell
-        """
-        guard let data = runProcessData("/usr/bin/osascript", args: ["-e", script]),
-              let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        let parts = raw.components(separatedBy: "||")
-        guard parts.count >= 7 else { return nil }
-        return MediaTrackInfo(
-            sourceName: "Spotify",
-            bundleIdentifier: "com.spotify.client",
-            title: parts[1],
-            artist: parts[2],
-            album: parts[3],
-            isPlaying: parts[0] == "playing",
-            positionSeconds: Double(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0,
-            durationSeconds: Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 0,
-            artworkURL: parts[6],
-            artworkData: nil,
-            canSeek: true
-        )
     }
 
     @discardableResult

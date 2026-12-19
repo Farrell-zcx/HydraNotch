@@ -16,17 +16,11 @@ public final class HotkeyService {
         toggleNotchEnabled: Bool,
         toggleNotchBinding: ShortcutBinding,
         onToggleNotch: @escaping () -> Void,
-        dictationEnabled: Bool,
-        dictationBinding: ShortcutBinding,
-        onDictation: @escaping () -> Void,
         screenshotEnabled: Bool,
         screenshotBinding: ShortcutBinding,
         onScreenshot: @escaping () -> Void
     ) {
         unregisterAll()
-        if dictationEnabled {
-            register(id: 1, binding: dictationBinding, action: onDictation)
-        }
         if screenshotEnabled {
             register(id: 2, binding: screenshotBinding, action: onScreenshot)
         }

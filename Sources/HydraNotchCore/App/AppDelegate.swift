@@ -33,9 +33,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         appState.onShowControlCenter = { [weak self] in
             self?.controlCenterController.show()
         }
-        appState.onShowHydraShotEditor = { [weak self] image in
+        appState.onShowHydraShotEditor = { [weak self] image, initialMode in
             guard let self = self else { return }
-            self.hydraShotController.open(image: image, accent: self.appState.settings.accentPreset)
+            self.hydraShotController.open(image: image, accent: self.appState.settings.accentPreset, initialMode: initialMode)
         }
         appState.onPositionOrSizeChanged = { [weak self] in
             self?.notchController.updateGeometry(animated: true)
@@ -79,7 +79,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         }
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Buka / Tutup Notch", action: #selector(toggleNotch), keyEquivalent: "n"))
-        menu.addItem(NSMenuItem(title: "HydraShot (Screenshot)", action: #selector(triggerScreenshot), keyEquivalent: "s"))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "HydraShot: Screenshot & Anotasi", action: #selector(triggerScreenshot), keyEquivalent: "s"))
+        menu.addItem(NSMenuItem(title: "HydraShot: Scan QR Cepat", action: #selector(triggerQuickQR), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "HydraShot: Color Picker (HEX/RGB)", action: #selector(triggerColorPicker), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Pengaturan HydraNotch", action: #selector(openControlCenter), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Keluar HydraNotch", action: #selector(quitApp), keyEquivalent: "q"))
@@ -93,6 +97,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
 
     @objc private func triggerScreenshot() {
         appState.hydraShotService.captureInteractiveRegion()
+    }
+
+    @objc private func triggerQuickQR() {
+        appState.hydraShotService.captureQuickQR()
+    }
+
+    @objc private func triggerColorPicker() {
+        appState.colorPickerService.pickScreenColor()
     }
 
     @objc private func openControlCenter() {

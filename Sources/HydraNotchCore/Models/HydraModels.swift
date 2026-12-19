@@ -123,7 +123,7 @@ public enum NotchTab: String, CaseIterable, Codable, Identifiable {
     case board
     case mirror
     case health
-    case dictation
+    case monitor
 
     public var id: String { rawValue }
 
@@ -136,7 +136,7 @@ public enum NotchTab: String, CaseIterable, Codable, Identifiable {
         case .board: return "Board"
         case .mirror: return "Cermin"
         case .health: return "Jadwal"
-        case .dictation: return "Ketik"
+        case .monitor: return "Sistem"
         }
     }
 
@@ -149,15 +149,15 @@ public enum NotchTab: String, CaseIterable, Codable, Identifiable {
         case .board: return "tray.full"
         case .mirror: return "camera.viewfinder"
         case .health: return "moon.stars"
-        case .dictation: return "waveform.and.mic"
+        case .monitor: return "cpu"
         }
     }
 
     // Only tabs with text input fields may acquire key-window focus when clicked
     public var needsKeyboardInput: Bool {
         switch self {
-        case .todo, .board, .dictation: return true
-        case .media, .audio, .focus, .mirror, .health: return false
+        case .todo, .board: return true
+        case .media, .audio, .focus, .mirror, .health, .monitor: return false
         }
     }
 
@@ -171,7 +171,7 @@ public enum NotchTab: String, CaseIterable, Codable, Identifiable {
         case .board: return CGSize(width: 640, height: 196)
         case .mirror: return CGSize(width: 640, height: 186)
         case .health: return CGSize(width: 640, height: 196)
-        case .dictation: return CGSize(width: 640, height: 194)
+        case .monitor: return CGSize(width: 640, height: 196)
         }
     }
 }
@@ -517,34 +517,6 @@ public struct ScreenTimeEntry: Codable, Identifiable, Equatable {
     }
 }
 
-public enum DictationStyle: String, CaseIterable, Codable, Identifiable {
-    case casual
-    case formal
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .casual: return "Santai"
-        case .formal: return "Formal"
-        }
-    }
-}
-
-public enum DictationLanguage: String, CaseIterable, Codable, Identifiable {
-    case indonesian = "id-ID"
-    case english = "en-US"
-
-    public var id: String { rawValue }
-
-    public var label: String {
-        switch self {
-        case .indonesian: return "Indonesia (ID)"
-        case .english: return "English (EN)"
-        }
-    }
-}
-
 public struct ShortcutBinding: Codable, Equatable {
     public var keyCode: UInt32
     public var carbonModifiers: UInt32
@@ -557,19 +529,225 @@ public struct ShortcutBinding: Codable, Equatable {
     }
 
     public static let defaultToggleNotch = ShortcutBinding(keyCode: 49, carbonModifiers: 2048, displayText: "Option + Space")
-    public static let defaultDictation = ShortcutBinding(keyCode: 9, carbonModifiers: 4096 | 2048, displayText: "Ctrl + Option + V")
     public static let safeScreenshot = ShortcutBinding(keyCode: 19, carbonModifiers: 4096 | 512, displayText: "Ctrl + Shift + 2")
 }
 
-public struct CustomVocabEntry: Codable, Identifiable, Equatable {
-    public var id: UUID
-    public var spoken: String
-    public var replacement: String
+public struct DetectedQRCode: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let payload: String
+    public let symbology: String
+    public let boundingBox: CGRect
+    public let safeWebURL: URL?
 
-    public init(id: UUID = UUID(), spoken: String, replacement: String) {
+    public init(
+        id: UUID = UUID(),
+        payload: String,
+        symbology: String = "QR",
+        boundingBox: CGRect = .zero,
+        safeWebURL: URL? = nil
+    ) {
         self.id = id
-        self.spoken = spoken
-        self.replacement = replacement
+        self.payload = payload
+        self.symbology = symbology
+        self.boundingBox = boundingBox
+        self.safeWebURL = safeWebURL
+    }
+}
+
+public struct PickedColorInfo: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let red: Int
+    public let green: Int
+    public let blue: Int
+    public let hex: String
+    public let rgb: String
+
+    public init(id: UUID = UUID(), red: Int, green: Int, blue: Int) {
+        let r = min(255, max(0, red))
+        let g = min(255, max(0, green))
+        let b = min(255, max(0, blue))
+        self.id = id
+        self.red = r
+        self.green = g
+        self.blue = b
+        self.hex = String(format: "#%02X%02X%02X", r, g, b)
+        self.rgb = "rgb(\(r), \(g), \(b))"
+    }
+
+    public var nsColor: NSColor {
+        NSColor(srgbRed: CGFloat(red) / 255.0, green: CGFloat(green) / 255.0, blue: CGFloat(blue) / 255.0, alpha: 1.0)
+    }
+}
+
+public enum ThermalLevel: String, Codable, Equatable, Sendable {
+    case nominal
+    case fair
+    case serious
+    case critical
+
+    public var label: String {
+        switch self {
+        case .nominal: return "Normal"
+        case .fair: return "Hangat"
+        case .serious: return "Panas"
+        case .critical: return "Kritis"
+        }
+    }
+
+    public static func from(_ state: ProcessInfo.ThermalState) -> ThermalLevel {
+        switch state {
+        case .nominal: return .nominal
+        case .fair: return .fair
+        case .serious: return .serious
+        case .critical: return .critical
+        @unknown default: return .nominal
+        }
+    }
+}
+
+public enum MemoryPressureLevel: String, Codable, Equatable, Sendable {
+    case normal
+    case warn
+    case critical
+
+    public var label: String {
+        switch self {
+        case .normal: return "Normal"
+        case .warn: return "Tinggi"
+        case .critical: return "Kritis"
+        }
+    }
+}
+
+public struct SystemMetricsSnapshot: Equatable, Sendable {
+    public let cpuPercent: Double
+    public let memoryUsedGB: Double
+    public let memoryTotalGB: Double
+    public let memoryPressure: MemoryPressureLevel
+    public let thermalLevel: ThermalLevel
+    public let batteryTempCelsius: Double?
+    public let sampledAt: Date
+
+    public static let empty = SystemMetricsSnapshot(
+        cpuPercent: 0,
+        memoryUsedGB: 0,
+        memoryTotalGB: Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0,
+        memoryPressure: .normal,
+        thermalLevel: .nominal,
+        batteryTempCelsius: nil,
+        sampledAt: Date()
+    )
+
+    public init(
+        cpuPercent: Double,
+        memoryUsedGB: Double,
+        memoryTotalGB: Double,
+        memoryPressure: MemoryPressureLevel,
+        thermalLevel: ThermalLevel,
+        batteryTempCelsius: Double?,
+        sampledAt: Date = Date()
+    ) {
+        self.cpuPercent = cpuPercent
+        self.memoryUsedGB = memoryUsedGB
+        self.memoryTotalGB = memoryTotalGB
+        self.memoryPressure = memoryPressure
+        self.thermalLevel = thermalLevel
+        self.batteryTempCelsius = batteryTempCelsius
+        self.sampledAt = sampledAt
+    }
+
+    public var memoryUsedRatio: Double {
+        guard memoryTotalGB > 0 else { return 0 }
+        return min(1.0, max(0.0, memoryUsedGB / memoryTotalGB))
+    }
+}
+
+public enum MonitoredProcessCategory: String, Codable, Equatable, Sendable {
+    case agent
+    case devServer
+    case toolchain
+
+    public var label: String {
+        switch self {
+        case .agent: return "Agent"
+        case .devServer: return "Server"
+        case .toolchain: return "Build"
+        }
+    }
+}
+
+public struct MonitoredProcessItem: Identifiable, Equatable, Sendable {
+    public var id: pid_t { pid }
+    public let pid: pid_t
+    public let displayName: String
+    public let category: MonitoredProcessCategory
+    public let commandSummary: String
+    public let memoryMB: Double
+
+    public init(
+        pid: pid_t,
+        displayName: String,
+        category: MonitoredProcessCategory,
+        commandSummary: String,
+        memoryMB: Double
+    ) {
+        self.pid = pid
+        self.displayName = displayName
+        self.category = category
+        self.commandSummary = commandSummary
+        self.memoryMB = memoryMB
+    }
+}
+
+public enum TaskLogSeverity: String, Codable, Equatable, Sendable {
+    case sizeWarning
+    case rapidGrowth
+    case critical
+
+    public var label: String {
+        switch self {
+        case .sizeWarning: return "Ukuran Besar"
+        case .rapidGrowth: return "Tumbuh Cepat"
+        case .critical: return "Kritis"
+        }
+    }
+}
+
+public struct TaskLogAlertItem: Identifiable, Equatable, Sendable {
+    public var id: String { path }
+    public let path: String
+    public let filename: String
+    public let sessionLabel: String
+    public let sizeBytes: Int64
+    public let growthBytesPer30s: Int64
+    public let severity: TaskLogSeverity
+    public let modifiedAt: Date
+
+    public init(
+        path: String,
+        filename: String,
+        sessionLabel: String,
+        sizeBytes: Int64,
+        growthBytesPer30s: Int64,
+        severity: TaskLogSeverity,
+        modifiedAt: Date
+    ) {
+        self.path = path
+        self.filename = filename
+        self.sessionLabel = sessionLabel
+        self.sizeBytes = sizeBytes
+        self.growthBytesPer30s = growthBytesPer30s
+        self.severity = severity
+        self.modifiedAt = modifiedAt
+    }
+
+    public var sizeMB: Double {
+        Double(sizeBytes) / 1_048_576.0
+    }
+
+    public var safeTruncateCommand: String {
+        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
+        return "truncate -s 0 '\(escaped)'"
     }
 }
 
@@ -654,7 +832,6 @@ public enum HydraMood: Equatable {
     case focus
     case breakTime
     case alert
-    case listening
 }
 
 public struct AppSettings: Codable, Equatable {
@@ -679,10 +856,18 @@ public struct AppSettings: Codable, Equatable {
 
     public var showLyricsInMedia: Bool = false
     public var coloredWaveform: Bool = true
+    public var liveEqualizerEnabled: Bool = false
 
     public var showBatteryInNotch: Bool = true
     public var showBatteryPercentage: Bool = true
     public var showBatteryInClosedWing: Bool = true
+
+    public var hiddenTabRawValues: [String] = []
+    public var taskLogGuardEnabled: Bool = true
+    public var taskLogWarningMB: Int = 5
+    public var taskLogRapidGrowthMBPer30s: Double = 1.0
+    public var showMonitorAlertInClosedWing: Bool = true
+    public var showBatteryTempInMonitor: Bool = true
 
     public var removeShelfAfterDrag: Bool = false
 
@@ -699,17 +884,32 @@ public struct AppSettings: Codable, Equatable {
 
     public var toggleNotchHotkeyEnabled: Bool = true
     public var toggleNotchHotkey: ShortcutBinding = .defaultToggleNotch
-    public var dictationEnabled: Bool = false
-    public var dictationLanguage: DictationLanguage = .indonesian
-    public var dictationStyle: DictationStyle = .casual
-    public var removeFillers: Bool = true
-    public var autoPasteAfterDictation: Bool = true
-    public var customVocabulary: [CustomVocabEntry] = []
-    public var dictationHotkey: ShortcutBinding = .defaultDictation
     public var screenshotEnabled: Bool = true
     public var screenshotHotkey: ShortcutBinding = .safeScreenshot
 
     public init() {}
+
+    public var visibleTabs: [NotchTab] {
+        let hidden = Set(hiddenTabRawValues)
+        let filtered = NotchTab.allCases.filter { !hidden.contains($0.rawValue) }
+        return filtered.isEmpty ? [.media] : filtered
+    }
+
+    public func isTabVisible(_ tab: NotchTab) -> Bool {
+        visibleTabs.contains(tab)
+    }
+
+    public mutating func setTabVisible(_ tab: NotchTab, visible: Bool) {
+        var hidden = Set(hiddenTabRawValues)
+        if visible {
+            hidden.remove(tab.rawValue)
+        } else {
+            let remaining = NotchTab.allCases.filter { $0 != tab && !hidden.contains($0.rawValue) }
+            guard !remaining.isEmpty else { return }
+            hidden.insert(tab.rawValue)
+        }
+        hiddenTabRawValues = NotchTab.allCases.map(\.rawValue).filter { hidden.contains($0) }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -724,7 +924,13 @@ public struct AppSettings: Codable, Equatable {
         wingWidthCm = try c.decodeIfPresent(Double.self, forKey: .wingWidthCm) ?? d.wingWidthCm
         hideFromScreenRecording = try c.decodeIfPresent(Bool.self, forKey: .hideFromScreenRecording) ?? d.hideFromScreenRecording
         rememberLastTab = try c.decodeIfPresent(Bool.self, forKey: .rememberLastTab) ?? d.rememberLastTab
-        lastOpenedTab = try c.decodeIfPresent(NotchTab.self, forKey: .lastOpenedTab) ?? d.lastOpenedTab
+        // Safe string decode so removed legacy tabs (e.g. "dictation") cleanly fall back to .media without resetting settings
+        if let rawTab = try c.decodeIfPresent(String.self, forKey: .lastOpenedTab),
+           let parsedTab = NotchTab(rawValue: rawTab) {
+            lastOpenedTab = parsedTab
+        } else {
+            lastOpenedTab = d.lastOpenedTab
+        }
         showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? d.showMenuBarIcon
 
         themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? d.themeMode
@@ -736,10 +942,24 @@ public struct AppSettings: Codable, Equatable {
 
         showLyricsInMedia = try c.decodeIfPresent(Bool.self, forKey: .showLyricsInMedia) ?? d.showLyricsInMedia
         coloredWaveform = try c.decodeIfPresent(Bool.self, forKey: .coloredWaveform) ?? d.coloredWaveform
+        liveEqualizerEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveEqualizerEnabled) ?? d.liveEqualizerEnabled
 
         showBatteryInNotch = try c.decodeIfPresent(Bool.self, forKey: .showBatteryInNotch) ?? d.showBatteryInNotch
         showBatteryPercentage = try c.decodeIfPresent(Bool.self, forKey: .showBatteryPercentage) ?? d.showBatteryPercentage
         showBatteryInClosedWing = try c.decodeIfPresent(Bool.self, forKey: .showBatteryInClosedWing) ?? d.showBatteryInClosedWing
+
+        let rawHidden = try c.decodeIfPresent([String].self, forKey: .hiddenTabRawValues) ?? d.hiddenTabRawValues
+        let validHidden = rawHidden.filter { NotchTab(rawValue: $0) != nil }
+        if validHidden.count >= NotchTab.allCases.count {
+            hiddenTabRawValues = []
+        } else {
+            hiddenTabRawValues = validHidden
+        }
+        taskLogGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .taskLogGuardEnabled) ?? d.taskLogGuardEnabled
+        taskLogWarningMB = min(100, max(1, try c.decodeIfPresent(Int.self, forKey: .taskLogWarningMB) ?? d.taskLogWarningMB))
+        taskLogRapidGrowthMBPer30s = min(20.0, max(0.25, try c.decodeIfPresent(Double.self, forKey: .taskLogRapidGrowthMBPer30s) ?? d.taskLogRapidGrowthMBPer30s))
+        showMonitorAlertInClosedWing = try c.decodeIfPresent(Bool.self, forKey: .showMonitorAlertInClosedWing) ?? d.showMonitorAlertInClosedWing
+        showBatteryTempInMonitor = try c.decodeIfPresent(Bool.self, forKey: .showBatteryTempInMonitor) ?? d.showBatteryTempInMonitor
 
         removeShelfAfterDrag = try c.decodeIfPresent(Bool.self, forKey: .removeShelfAfterDrag) ?? d.removeShelfAfterDrag
 
@@ -756,13 +976,6 @@ public struct AppSettings: Codable, Equatable {
 
         toggleNotchHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .toggleNotchHotkeyEnabled) ?? d.toggleNotchHotkeyEnabled
         toggleNotchHotkey = try c.decodeIfPresent(ShortcutBinding.self, forKey: .toggleNotchHotkey) ?? d.toggleNotchHotkey
-        dictationEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictationEnabled) ?? d.dictationEnabled
-        dictationLanguage = try c.decodeIfPresent(DictationLanguage.self, forKey: .dictationLanguage) ?? d.dictationLanguage
-        dictationStyle = try c.decodeIfPresent(DictationStyle.self, forKey: .dictationStyle) ?? d.dictationStyle
-        removeFillers = try c.decodeIfPresent(Bool.self, forKey: .removeFillers) ?? d.removeFillers
-        autoPasteAfterDictation = try c.decodeIfPresent(Bool.self, forKey: .autoPasteAfterDictation) ?? d.autoPasteAfterDictation
-        customVocabulary = try c.decodeIfPresent([CustomVocabEntry].self, forKey: .customVocabulary) ?? d.customVocabulary
-        dictationHotkey = try c.decodeIfPresent(ShortcutBinding.self, forKey: .dictationHotkey) ?? d.dictationHotkey
         screenshotEnabled = try c.decodeIfPresent(Bool.self, forKey: .screenshotEnabled) ?? d.screenshotEnabled
         screenshotHotkey = try c.decodeIfPresent(ShortcutBinding.self, forKey: .screenshotHotkey) ?? d.screenshotHotkey
     }
